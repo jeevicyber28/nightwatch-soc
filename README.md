@@ -2,11 +2,29 @@
 
 ### Mini SIEM & Incident Response Platform
 
-Nightwatch SOC is a lightweight security monitoring project designed to demonstrate how a Security Operations Center (SOC) can collect security events, detect suspicious activity, generate alerts, and investigate incidents.
+[![Live Demo](https://img.shields.io/badge/Live%20Demo-Online-00FF66?style=for-the-badge&logo=githubpages&logoColor=black)](https://jeevicyber28.github.io/nightwatch-soc/)
+[![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
+[![Flask](https://img.shields.io/badge/Flask-3.x-000000?style=for-the-badge&logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-F5A623?style=for-the-badge)](LICENSE)
 
-The project focuses on the basic SOC workflow:
+> 🌐 **Interactive Live Demo:** [https://jeevicyber28.github.io/nightwatch-soc/](https://jeevicyber28.github.io/nightwatch-soc/)  
+> *(100% Free Forever · No installation or server required to explore the SOC Command Center)*
 
-**Log → Normalize → Detect → Alert → Investigate → Respond**
+---
+
+## 🌐 Live Interactive Demo
+
+Experience Nightwatch SOC directly in your browser without any setup:
+
+👉 **[Launch Nightwatch SOC Dashboard](https://jeevicyber28.github.io/nightwatch-soc/)**
+
+Features available in the live interactive demo:
+* 📊 **SOC Command Center:** Real-time event counts, alert severity mix, and attack metrics
+* 🚨 **Alert Management:** Triage alerts with status updates (New, Investigating, Resolved, False Positive)
+* 🧪 **Telemetry Simulation:** Trigger safe attack scenarios (Brute Force, SQLi, PowerShell cradle) in one click
+* 🔍 **Security Event Explorer:** Search and filter normalized event logs across IPs, users, and hosts
+* 🗺️ **MITRE ATT&CK Matrix:** Map live detections to ATT&CK technique IDs
+* 🎯 **Threat Intelligence:** Cross-reference indicators with known suspicious IPs and malicious domains
 
 ---
 
@@ -140,23 +158,31 @@ It also provides sections for:
 ```text
 nightwatch-soc/
 │
-├── app.py
-├── requirements.txt
+├── index.html                  # Live interactive demo (GitHub Pages)
+├── app.py                      # Flask REST API backend
+├── requirements.txt            # Python dependencies
 │
 ├── dashboard/
-│   └── index.html
+│   └── index.html              # SOC dashboard template
 │
 ├── engine/
-│   ├── ingest.py
-│   ├── parser.py
-│   ├── normalize.py
-│   └── detector.py
+│   ├── ingest.py               # Log ingestion pipeline
+│   ├── parser.py               # Raw log parser (auth & web)
+│   ├── normalize.py            # Event normalization
+│   ├── detector.py             # Detection rule engine
+│   └── correlator.py           # Threshold & sequence correlation
 │
 ├── detections/
-│   └── detection rules
+│   ├── brute_force.yml         # Brute-force detection rule
+│   └── sql_injection.yml       # SQL injection detection rule
 │
 ├── red_team/
-│   └── telemetry simulations
+│   ├── brute_force.py          # SSH brute force telemetry generator
+│   ├── insider_threat.py       # Insider threat access simulation
+│   └── web_attack.py           # Web attack / SQLi simulation
+│
+├── alerts/
+│   └── alerts.json             # Alert output store
 │
 └── README.md
 ```

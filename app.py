@@ -90,7 +90,10 @@ def insert_event(p):
     return e,alerts
 
 @app.route('/')
-def index(): return send_from_directory(app.static_folder,'index.html')
+def index():
+    if os.path.exists(os.path.join(ROOT, 'index.html')):
+        return send_from_directory(ROOT, 'index.html')
+    return send_from_directory(app.static_folder, 'index.html')
 @app.get('/api/summary')
 def summary():
     a=rows('SELECT * FROM alerts'); e=rows('SELECT * FROM events'); i=rows('SELECT * FROM incidents');
