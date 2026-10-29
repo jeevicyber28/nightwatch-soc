@@ -36,6 +36,5 @@ def simulate_sql_injection():
         time.sleep(0.2)
 
 if __name__ == "__main__":
-    if not os.path.exists("../logs"):
-        os.makedirs("../logs")
+    os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
     simulate_sql_injection()

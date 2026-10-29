@@ -35,6 +35,5 @@ def simulate_insider_threat():
         time.sleep(0.5)
 
 if __name__ == "__main__":
-    if not os.path.exists("../logs"):
-        os.makedirs("../logs")
+    os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
     simulate_insider_threat()

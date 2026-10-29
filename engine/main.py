@@ -1,6 +1,11 @@
 import os
+import sys
 import json
 import time
+
+# Ensure engine module directory is resolvable
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
 from ingest import LogIngestor
 from parser import LogParser
 from normalize import EventNormalizer
@@ -54,6 +59,7 @@ def main():
 
     # Save Alerts
     print(f"[*] Saving {len(alerts)} alerts to {ALERTS_FILE}...")
+    os.makedirs(os.path.dirname(ALERTS_FILE), exist_ok=True)
     with open(ALERTS_FILE, "w") as f:
         json.dump(alerts, f, indent=4)
 

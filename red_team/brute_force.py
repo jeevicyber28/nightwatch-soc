@@ -28,6 +28,5 @@ def simulate_brute_force():
     write_log(f"Accepted password for {target_user} from {ATTACKER_IP} port 22 ssh2")
 
 if __name__ == "__main__":
-    if not os.path.exists("../logs"):
-        os.makedirs("../logs")
+    os.makedirs(os.path.dirname(LOG_FILE), exist_ok=True)
     simulate_brute_force()

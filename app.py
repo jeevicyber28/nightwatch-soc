@@ -5,7 +5,7 @@ from datetime import datetime, timezone, timedelta
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(ROOT, 'soc.db')
-app = Flask(__name__, static_folder='dashboard', static_url_path='')
+app = Flask(__name__, static_folder=os.path.join(ROOT, 'dashboard'), static_url_path='')
 CORS(app)
 
 RULES = [
