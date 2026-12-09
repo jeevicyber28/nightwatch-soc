@@ -7,14 +7,17 @@ class LogParser:
     """
     
     def parse_auth(self, line):
-        # Jan 13 21:15:00 sshd[1234]: Failed password for user root from 192.168.1.10 ...
-        # Regex needs to handle: "for root", "for user root", "for invalid user root"
-        pattern = r"^(\w+ \d+ \d+:\d+:\d+) .* (Failed|Accepted) password for (?:(?:invalid )?user )?(\w+) from ([\d\.]+)"
-        match = re.search(pattern, line)
+        # Jan  9 21:15:00 sshd[1234]: Failed password for user j.smith from 192.168.1.10 ...
+        pattern = (
+            r"^([A-Za-z]{3}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2})\s+.*?\s+"
+            r"(Failed|Accepted)\s+password\s+for\s+(?:(?:invalid\s+)?user\s+)?"
+            r"([\w.@+-]+)\s+from\s+([0-9A-Fa-f:\.]+)"
+        )
+        match = re.search(pattern, line.strip())
         if match:
             return {
                 "timestamp": match.group(1),
-                "action": match.group(2).lower(), # failed or accepted
+                "action": match.group(2).lower(),  # failed or accepted
                 "user": match.group(3),
                 "src_ip": match.group(4),
                 "original_log": line
@@ -23,6 +26,9 @@ class LogParser:
 
     def parse_web(self, line):
         try:
-            return json.loads(line)
+            parsed = json.loads(line)
         except json.JSONDecodeError:
             return {"original_log": line, "error": "json_error"}
+        if not isinstance(parsed, dict):
+            return {"original_log": line, "error": "json_error"}
+        return parsed

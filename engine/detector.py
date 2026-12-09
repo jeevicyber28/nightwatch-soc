@@ -11,9 +11,9 @@ class DetectionEngine:
         if not os.path.exists(rules_dir):
             return rules
         
-        for filename in os.listdir(rules_dir):
+        for filename in sorted(os.listdir(rules_dir)):
             if filename.endswith(".yml") or filename.endswith(".yaml"):
-                with open(os.path.join(rules_dir, filename), 'r') as f:
+                with open(os.path.join(rules_dir, filename), 'r', encoding='utf-8') as f:
                     try:
                         rule = yaml.safe_load(f)
                         if rule:
@@ -39,6 +39,7 @@ class DetectionEngine:
                         "severity": rule['severity'],
                         "mitre": rule.get('mitre', {}),
                         "type": rule.get('type', 'stateless'),
+                        "threshold_config": rule.get('threshold_config', {}),
                         "event": event
                     })
         return matches
@@ -94,6 +95,8 @@ class DetectionEngine:
         for fp in fps:
             field = fp.get('field')
             pattern = fp.get('pattern')
+            if not field or not pattern:
+                continue
             value = self._get_field_value(event, field)
             if value and re.search(pattern, str(value), re.IGNORECASE):
                 return True
