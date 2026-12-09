@@ -1,0 +1,28 @@
+title: Encoded PowerShell Cradle With Network Staging
+id: SIGMA-PS-001
+status: stable
+description: Detects obfuscated Base64 PowerShell download cradles excluding signed maintenance scripts.
+logsource:
+  category: process_creation
+  product: windows
+tags:
+  - attack.execution
+  - attack.t1059.001
+detection:
+  selection_proc:
+    event_type: process_execution
+    CommandLine|contains:
+      - powershell
+      - pwsh
+  selection_flags:
+    CommandLine|contains:
+      - -enc
+      - -encodedcommand
+      - downloadstring
+      - invoke-expression
+      - frombase64string
+  filter_signed:
+    CommandLine|contains:
+      - legitimate-admin-signed-script
+  condition: selection_proc and selection_flags and not filter_signed
+level: high

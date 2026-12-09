@@ -1,4 +1,3 @@
-import json
 import socket
 import sys
 from pathlib import Path
@@ -14,6 +13,8 @@ from engine.correlator import CorrelationEngine  # noqa: E402
 from engine.detector import DetectionEngine  # noqa: E402
 from engine.normalize import EventNormalizer  # noqa: E402
 from engine.parser import LogParser  # noqa: E402
+from engine.pcap_analyzer import build_sample_attack_pcap, dissect_pcap_bytes  # noqa: E402
+from engine.sigma_compiler import compile_sigma_rule  # noqa: E402
 
 
 class TestLogEngine:
@@ -119,6 +120,40 @@ class TestLogEngine:
         assert ps_hits[0]["technique_id"] == "T1059.001"
         assert ps_hits[0]["similarity"] > 0.1
 
+    def test_sigma_ast_and_sql_compiler(self):
+        sigma_yaml = """
+title: Encoded PowerShell Test
+id: SIGMA-TEST-1
+tags:
+  - attack.execution
+  - attack.t1059.001
+detection:
+  selection:
+    CommandLine|contains|all:
+      - powershell
+      - -enc
+  filter:
+    CommandLine|contains: signed-safe
+  condition: selection and not filter
+level: high
+"""
+        compiled = compile_sigma_rule(sigma_yaml)
+        assert compiled["mitre"]["technique"] == "T1059.001"
+        assert compiled["matcher"]({"message": "powershell.exe -enc AAAA"}) is True
+        assert compiled["matcher"]({"message": "powershell.exe -enc AAAA signed-safe"}) is False
+        assert "LIKE LOWER(?)" in compiled["sql_where"]
+        assert len(compiled["sql_params"]) == 3
+
+    def test_binary_pcap_dissector_extracts_dns_tunneling_and_syn_scan(self):
+        raw = build_sample_attack_pcap()
+        parsed = dissect_pcap_bytes(raw)
+        assert parsed["packet_count"] == 12
+        assert parsed["protocol_breakdown"]["TCP"] == 11
+        assert parsed["protocol_breakdown"]["UDP"] == 1
+        finding_types = {f["type"] for f in parsed["findings"]}
+        assert "DNS Tunneling" in finding_types
+        assert "SYN Port Scan" in finding_types
+
 
 @pytest.fixture()
 def client(tmp_path):
@@ -134,9 +169,8 @@ class TestNightwatchApi:
     def test_summary_rules_intel_and_mitre_endpoints(self, client):
         summary = client.get("/api/summary")
         assert summary.status_code == 200
-        # Real seeded count without synthetic padding (+1248 removed)
         assert summary.get_json()["events"] == 6
-        assert len(client.get("/api/rules").get_json()) >= 10
+        assert len(client.get("/api/rules").get_json()) >= 12
         assert len(client.get("/api/intel?q=185.220").get_json()) >= 1
         assert len(client.get("/api/mitre").get_json()) >= 1
 
@@ -201,7 +235,7 @@ class TestNightwatchApi:
             scan_alerts.extend(resp.get_json()["alerts"])
         assert len(scan_alerts) == 1
 
-    def test_brute_force_and_zero_day_ml_simulations(self, client):
+    def test_brute_force_zero_day_ml_and_cred_dump_simulations(self, client):
         res = client.post("/api/simulate", json={"type": "brute_force"})
         assert res.status_code == 200
         assert res.get_json()["generated"] >= 1
@@ -210,11 +244,15 @@ class TestNightwatchApi:
         assert ml_res.status_code == 200
         assert ml_res.get_json()["generated"] >= 1
 
+        cred_res = client.post("/api/simulate", json={"type": "cred_dump"})
+        assert cred_res.status_code == 200
+        assert cred_res.get_json()["generated"] >= 1
+
     def test_raw_log_ingestion_and_live_host_collector(self, client):
         raw_payload = "\n".join(
             [
                 '185.220.101.4 - - [09/Dec/2026:14:20:01 +0000] "GET /products?id=1 UNION SELECT password FROM users HTTP/1.1" 403 512 "-" "sqlmap"',
-                'powershell.exe -NoP -enc SQBFAFgAKABOAGUAdwAtAE8AYgBqAGUAYwB0ACAATgBlAHQALgBXAGUAYgBDAGwAaQBlAG4AdAApACkA== downloadstring',
+                "powershell.exe -NoP -enc SQBFAFgAKABOAGUAdwAtAE8AYgBqAGUAYwB0ACAATgBlAHQALgBXAGUAYgBDAGwAaQBlAG4AdAApACkA== downloadstring",
             ]
         )
         ingest_resp = client.post("/api/ingest/raw", json={"logs": raw_payload})
@@ -257,6 +295,53 @@ class TestNightwatchApi:
         md = client.get("/api/reports/export?format=md")
         assert md.status_code == 200
         assert "Nightwatch SOC" in md.get_data(as_text=True)
+
+    def test_tier3_sigma_hunt_pcap_ueba_graph_and_soar_audit_chain(self, client):
+        sigma_rules = client.get("/api/sigma/rules")
+        assert sigma_rules.status_code == 200
+        assert len(sigma_rules.get_json()) >= 4
+
+        hunt = client.post(
+            "/api/sigma/compile",
+            json={"yaml": sigma_rules.get_json()[0]["raw_yaml"], "execute": True},
+        )
+        assert hunt.status_code == 200
+        assert hunt.get_json()["match_count"] >= 1
+
+        pcap_res = client.post("/api/pcap/analyze", json={"sample": True})
+        assert pcap_res.status_code == 201
+        pdata = pcap_res.get_json()
+        assert pdata["packet_count"] == 12
+        assert pdata["alerts_triggered"] >= 1
+
+        ueba = client.get("/api/ueba/entities")
+        assert ueba.status_code == 200
+        udata = ueba.get_json()
+        assert udata["summary"]["total_entities"] >= 3
+        assert any(u["entity"] == "j.smith" for u in udata["users"])
+
+        graph = client.get("/api/graph")
+        assert graph.status_code == 200
+        gdata = graph.get_json()
+        assert gdata["stats"]["total_nodes"] >= 5
+        assert gdata["stats"]["total_edges"] >= 4
+
+        soar1 = client.post(
+            "/api/soar/execute",
+            json={"playbook_id": "block_ip_perimeter", "target": "185.220.101.4", "alert_id": "ALT-2402"},
+        )
+        assert soar1.status_code == 201
+        h1 = soar1.get_json()["audit_hash"]
+
+        soar2 = client.post(
+            "/api/soar/execute",
+            json={"playbook_id": "isolate_compromised_host", "target": "WS-042", "alert_id": "ALT-2401"},
+        )
+        assert soar2.status_code == 201
+        assert soar2.get_json()["prev_hash"] == h1
+
+        audit = client.get("/api/soar/audit").get_json()
+        assert len(audit) == 2
 
     def test_dashboard_and_root_index_stay_in_sync(self):
         root_html = (ROOT / "index.html").read_text(encoding="utf-8")

@@ -1,0 +1,17 @@
+title: Web SQL Injection UNION & Boolean Probe
+id: SIGMA-WEB-001
+status: stable
+description: Detects classic UNION SELECT or boolean SQL injection attempts in HTTP request strings.
+logsource:
+  category: webserver
+tags:
+  - attack.initial_access
+  - attack.t1190
+detection:
+  selection_sqli:
+    url|re: (?:\bunion\s+(?:all\s+)?select\b|\bor\s+1\s*=\s*1\b|\bdrop\s+table\b)
+  filter_health:
+    url|contains:
+      - test_sql_param
+  condition: selection_sqli and not filter_health
+level: high

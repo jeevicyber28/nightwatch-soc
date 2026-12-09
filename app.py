@@ -1,8 +1,10 @@
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import queue
 import re
 import sqlite3
+import threading
 import uuid
 
 from flask import Flask, Response, jsonify, request, send_from_directory
@@ -10,12 +12,18 @@ from flask_cors import CORS
 
 from engine.ai_engine import BehavioralAnomalyModel, MitreRagEngine, SocAiCopilot
 from engine.collectors import collect_live_host_telemetry
+from engine.graph import build_attack_graph
 from engine.intel import enrich_indicator
 from engine.normalize import EventNormalizer
 from engine.parser import LogParser
+from engine.pcap_analyzer import build_sample_attack_pcap, dissect_pcap_bytes
+from engine.sigma_compiler import compile_sigma_rule, load_sigma_directory, sqlite_regexp
+from engine.soar import PLAYBOOKS, execute_soar_playbook
+from engine.ueba import compute_ueba_profiles, detect_ueba_drift
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(ROOT, "soc.db")
+SIGMA_DIR = os.path.join(ROOT, "detections", "sigma")
 app = Flask(__name__, static_folder=os.path.join(ROOT, "dashboard"), static_url_path="")
 CORS(app)
 app.config["DB_PATH"] = os.getenv("NIGHTWATCH_DB", DB)
@@ -31,20 +39,40 @@ RULES = [
     ("DET-INS-001", "Insider Exfiltration Risk", "HIGH", "T1048", "Exfiltration Over Alternative Protocol", "Unauthorized access to payroll, blueprints, keys, or secrets paths"),
     ("DET-AUTH-003", "Impossible Travel", "HIGH", "T1078", "Valid Accounts", "Geographically impossible authentication sequence"),
     ("DET-ML-001", "ML Behavioral Anomaly", "HIGH", "T1027", "Obfuscated Files or Information", "Unsupervised IsolationForest multi-feature behavioral outlier"),
+    ("DET-UEBA-001", "UEBA Entity Drift", "HIGH", "T1078", "Valid Accounts", "Stateful per-user behavioral outlier (unseen external IP + anomalous hour)"),
+    ("SIGMA-CRED-001", "Sigma Credential Dumping", "CRITICAL", "T1003", "OS Credential Dumping", "Sigma rule matching procdump, comsvcs MiniDump, sekurlsa, or /etc/shadow"),
 ]
 
-# Initialize shared AI/ML engines & multi-format parser
+# Initialize AI/ML engines, Sigma rules, multi-format parser, and SSE stream broker
 ML_MODEL = BehavioralAnomalyModel()
 RAG_ENGINE = MitreRagEngine()
 AI_COPILOT = SocAiCopilot(ML_MODEL, RAG_ENGINE)
 LOG_PARSER = LogParser()
 EVENT_NORMALIZER = EventNormalizer()
+SIGMA_RULES = load_sigma_directory(SIGMA_DIR)
+
+_SSE_LOCK = threading.Lock()
+_SSE_SUBSCRIBERS: list[queue.Queue] = []
+
+
+def _publish_sse(kind: str, payload: dict):
+    msg = json.dumps({"type": kind, "ts": now(), **payload})
+    with _SSE_LOCK:
+        dead = []
+        for q in _SSE_SUBSCRIBERS:
+            try:
+                q.put_nowait(msg)
+            except queue.Full:
+                dead.append(q)
+        for dq in dead:
+            _SSE_SUBSCRIBERS.remove(dq)
 
 
 def connect():
     db_path = app.config.get("DB_PATH") or os.getenv("NIGHTWATCH_DB", DB)
     c = sqlite3.connect(db_path)
     c.row_factory = sqlite3.Row
+    c.create_function("REGEXP", 2, sqlite_regexp)
     return c
 
 
@@ -135,6 +163,18 @@ def init_db():
                 related_alerts INTEGER,
                 context TEXT
             );
+            CREATE TABLE IF NOT EXISTS soar_audit (
+                id TEXT PRIMARY KEY,
+                timestamp TEXT,
+                playbook_id TEXT,
+                playbook_name TEXT,
+                target TEXT,
+                alert_id TEXT,
+                actor TEXT,
+                changes TEXT,
+                prev_hash TEXT,
+                entry_hash TEXT
+            );
             """
         )
         _ensure_column(db, "events", "ml_score", "INTEGER DEFAULT 0")
@@ -143,10 +183,7 @@ def init_db():
         _ensure_column(db, "alerts", "ml_score", "INTEGER DEFAULT 0")
 
         for rule in RULES:
-            db.execute(
-                "INSERT OR IGNORE INTO rules VALUES (?,?,?,?,?,?,1,5,300)",
-                rule,
-            )
+            db.execute("INSERT OR IGNORE INTO rules VALUES (?,?,?,?,?,?,1,5,300)", rule)
 
         if db.execute("SELECT COUNT(*) FROM events").fetchone()[0] == 0:
             seed(db)
@@ -317,16 +354,30 @@ def detect(e, ml_eval: dict | None = None):
     if en_ins and re.search(r"(/hr/payroll|/eng/blueprints|/admin/keys|/etc/shadow|/etc/passwd|mimikatz)", text):
         matches.append(("DET-INS-001", "Insider Exfiltration Risk", "HIGH", "T1048", "Exfiltration Over Alternative Protocol", "Sensitive internal resource or credential path accessed."))
 
+    # Compiled Sigma Credential Dumping rule (avoid overlapping DET-INS-001 on /etc/shadow)
+    en_cred, _, _ = _rule_enabled("SIGMA-CRED-001")
+    if en_cred and not matches:
+        for sr in SIGMA_RULES:
+            if sr["id"] == "SIGMA-CRED-001" and sr["matcher"](e):
+                matches.append((sr["id"], sr["title"], sr["severity"], sr["mitre"]["technique"], "OS Credential Dumping", sr["description"]))
+
     en_ioc, _, _ = _rule_enabled("DET-NET-002")
     if en_ioc and e["source_ip"] not in ("unknown", "127.0.0.1"):
         mal = rows(
-            "SELECT indicator FROM intel WHERE indicator=? AND (reputation='Malicious' OR risk_score>=85) LIMIT 1",
+            "SELECT indicator FROM intel WHERE indicator=? AND (reputation='Malicious' OR reputation='Blocked (SOAR)' OR risk_score>=85) LIMIT 1",
             (e["source_ip"],),
         )
         if (mal or e["source_ip"] in ("185.220.101.4", "45.155.205.233")) and not matches:
             matches.append(("DET-NET-002", "Suspicious IP", "HIGH", "T1071", "Application Layer Protocol", "Connection to a known malicious threat intelligence indicator."))
 
-    # Unsupervised IsolationForest Zero-Day / Outlier Detection (only raises DET-ML-001 when static rules did not fire)
+    # Stateful UEBA Entity Drift
+    en_ueba, _, _ = _rule_enabled("DET-UEBA-001")
+    if en_ueba and not matches:
+        drift_reason = detect_ueba_drift(e, rows)
+        if drift_reason:
+            matches.append(("DET-UEBA-001", "UEBA Entity Drift", "HIGH", "T1078", "Valid Accounts", drift_reason))
+
+    # Unsupervised IsolationForest Zero-Day / Outlier Detection (fires when static/UEBA rules did not trigger)
     en_ml, _, _ = _rule_enabled("DET-ML-001")
     if en_ml and ml_eval and ml_eval.get("score", 0) >= 78 and not matches:
         reasons_txt = "; ".join(ml_eval.get("reasons") or [])
@@ -384,6 +435,7 @@ def insert_event(p):
 
     e["ml_score"] = ml_score
     e["ml_reasons"] = ml_eval["reasons"]
+    _publish_sse("event", {"id": e["id"], "event_type": e["event_type"], "source_ip": e["source_ip"], "ml_score": ml_score})
 
     alerts = []
     matched = detect(e, ml_eval=ml_eval)
@@ -397,6 +449,7 @@ def insert_event(p):
                     (aid, rid, name, sev, e["timestamp"], e["source_ip"], e["hostname"], e["username"], desc, e["message"], tid, tname, "New", e["id"], ml_score),
                 )
                 alerts.append(aid)
+                _publish_sse("alert", {"id": aid, "detection_name": name, "severity": sev, "source_ip": e["source_ip"], "ml_score": ml_score})
             db.commit()
         finally:
             db.close()
@@ -408,6 +461,30 @@ def index():
     if os.path.exists(os.path.join(ROOT, "index.html")):
         return send_from_directory(ROOT, "index.html")
     return send_from_directory(app.static_folder, "index.html")
+
+
+@app.get("/api/stream")
+def sse_stream():
+    """Real-time Server-Sent Events stream for live events, alerts, and SOAR actions."""
+    q = queue.Queue(maxsize=64)
+    with _SSE_LOCK:
+        _SSE_SUBSCRIBERS.append(q)
+
+    def gen():
+        try:
+            yield f"data: {json.dumps({'type': 'connected', 'ts': now()})}\n\n"
+            while True:
+                try:
+                    msg = q.get(timeout=15)
+                    yield f"data: {msg}\n\n"
+                except queue.Empty:
+                    yield ": keepalive\n\n"
+        finally:
+            with _SSE_LOCK:
+                if q in _SSE_SUBSCRIBERS:
+                    _SSE_SUBSCRIBERS.remove(q)
+
+    return Response(gen(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get("/api/summary")
@@ -426,7 +503,6 @@ def summary():
         reverse=True,
     )[:6]
 
-    # Dynamic 6-bucket timeline from real timestamps
     now_dt = datetime.now(timezone.utc)
     buckets = []
     for slot in range(5, -1, -1):
@@ -517,7 +593,6 @@ def ingest():
 
 @app.post("/api/ingest/raw")
 def ingest_raw():
-    """Ingest real multi-line SSH/Nginx/Apache/Firewall/PowerShell/JSON raw logs automatically."""
     logs_text = ""
     if request.files.get("file"):
         logs_text = request.files["file"].read().decode("utf-8", errors="replace")
@@ -555,7 +630,6 @@ def ingest_raw():
 
 @app.post("/api/collect/host")
 def collect_host():
-    """Trigger real live machine telemetry scan via psutil + OS log tail."""
     snap = collect_live_host_telemetry()
     ingested_ids = []
     triggered_alerts = []
@@ -578,13 +652,150 @@ def collect_host():
     ), 201
 
 
+@app.get("/api/pcap/sample")
+def pcap_sample_download():
+    raw = build_sample_attack_pcap()
+    return Response(
+        raw,
+        mimetype="application/vnd.tcpdump.pcap",
+        headers={"Content-Disposition": "attachment; filename=nightwatch-attack-sample.pcap"},
+    )
+
+
+@app.post("/api/pcap/analyze")
+def pcap_analyze():
+    """Dissect binary .pcap wire traffic, run DNS tunneling & port scan heuristics + IsolationForest ML."""
+    raw_bytes = None
+    if request.files.get("file"):
+        raw_bytes = request.files["file"].read()
+    else:
+        p = request.get_json(silent=True) or {}
+        if p.get("sample"):
+            raw_bytes = build_sample_attack_pcap()
+
+    if not raw_bytes:
+        return jsonify({"error": "Upload a .pcap file or pass {sample: true}"}), 400
+
+    try:
+        parsed = dissect_pcap_bytes(raw_bytes)
+    except ValueError as err:
+        return jsonify({"error": str(err)}), 400
+
+    triggered_alerts = []
+    for ev_payload in parsed["events"]:
+        _, al = insert_event(ev_payload)
+        triggered_alerts.extend(al)
+
+    return jsonify(
+        {
+            "pcap_version": parsed["pcap_version"],
+            "packet_count": parsed["packet_count"],
+            "protocol_breakdown": parsed["protocol_breakdown"],
+            "findings": parsed["findings"],
+            "packets": parsed["packets"],
+            "events_ingested": len(parsed["events"]),
+            "alerts_triggered": len(triggered_alerts),
+            "alert_ids": triggered_alerts,
+        }
+    ), 201
+
+
+@app.get("/api/sigma/rules")
+def sigma_rules_list():
+    return jsonify(
+        [
+            {
+                "id": r["id"],
+                "title": r["title"],
+                "severity": r["severity"],
+                "mitre": r["mitre"],
+                "condition": r["condition"],
+                "sql_where": r["sql_where"],
+                "sql_params": r["sql_params"],
+                "raw_yaml": r.get("raw_yaml", ""),
+            }
+            for r in SIGMA_RULES
+        ]
+    )
+
+
+@app.post("/api/sigma/compile")
+def sigma_compile_and_hunt():
+    """Compile arbitrary Sigma YAML into SQLite parameterized WHERE + AST matcher, and optionally run live Threat Hunt."""
+    p = request.get_json(silent=True) or {}
+    raw_yaml = (p.get("yaml") or "").strip()
+    if not raw_yaml:
+        return jsonify({"error": "Sigma YAML text is required"}), 400
+    try:
+        compiled = compile_sigma_rule(raw_yaml)
+    except Exception as exc:
+        return jsonify({"error": f"Sigma compile error: {exc}"}), 400
+
+    matches = []
+    if p.get("execute", True):
+        sql = f"SELECT id, timestamp, event_type, action, source_ip, username, hostname, message, port, ml_score FROM events WHERE {compiled['sql_where']} ORDER BY timestamp DESC LIMIT 50"
+        matches = rows(sql, tuple(compiled["sql_params"]))
+
+    return jsonify(
+        {
+            "id": compiled["id"],
+            "title": compiled["title"],
+            "severity": compiled["severity"],
+            "mitre": compiled["mitre"],
+            "sql_where": compiled["sql_where"],
+            "sql_params": compiled["sql_params"],
+            "match_count": len(matches),
+            "matches": matches,
+        }
+    )
+
+
+@app.get("/api/ueba/entities")
+def ueba_entities():
+    return jsonify(compute_ueba_profiles(rows))
+
+
+@app.get("/api/graph")
+def attack_graph():
+    return jsonify(build_attack_graph(rows))
+
+
+@app.get("/api/soar/playbooks")
+def soar_playbooks_list():
+    return jsonify(PLAYBOOKS)
+
+
+@app.get("/api/soar/audit")
+def soar_audit_list():
+    return jsonify(rows("SELECT * FROM soar_audit ORDER BY timestamp DESC LIMIT 50"))
+
+
+@app.post("/api/soar/execute")
+def soar_execute():
+    p = request.get_json(silent=True) or {}
+    pb_id = p.get("playbook_id")
+    target = p.get("target") or ""
+    alert_id = p.get("alert_id") or ""
+    if not pb_id:
+        return jsonify({"error": "playbook_id is required"}), 400
+
+    db = connect()
+    try:
+        res = execute_soar_playbook(pb_id, target, db, rows, alert_id=alert_id)
+    except ValueError as err:
+        return jsonify({"error": str(err)}), 400
+    finally:
+        db.close()
+
+    _publish_sse("soar", {"action_id": res["action_id"], "playbook_id": pb_id, "target": res["target"]})
+    return jsonify(res), 201
+
+
 @app.get("/api/hosts")
 def hosts_inventory():
-    """Aggregate real host inventory and behavioral risk scores from ingested events & alerts."""
     ev_rows = rows(
         "SELECT hostname, COUNT(*) AS event_count, MAX(timestamp) AS last_seen, "
-        "MAX(COALESCE(ml_score, 0)) AS max_ml_score, "
-        "GROUP_CONCAT(DISTINCT country) AS countries "
+        "MAX(COALESCE(ml_score, 0)) AS max_ml_score "
         "FROM events WHERE hostname IS NOT NULL AND hostname != 'unknown' GROUP BY hostname"
     )
     alert_rows = rows(
@@ -681,7 +892,7 @@ def incident_update(iid):
 
 @app.get("/api/rules")
 def rules():
-    return jsonify(rows("SELECT * FROM rules ORDER BY severity DESC, name"))
+    return jsonify(rows("SELECT * FROM rules ORDER BY severity DESC,name"))
 
 
 @app.patch("/api/rules/<rid>")
@@ -765,7 +976,9 @@ def mitre():
 
 @app.get("/api/ai/status")
 def ai_status():
-    return jsonify(AI_COPILOT.detect_backends())
+    st = AI_COPILOT.detect_backends()
+    st["sigma_rules_loaded"] = len(SIGMA_RULES)
+    return jsonify(st)
 
 
 @app.post("/api/ai/retrain")
@@ -820,6 +1033,7 @@ def export_report():
         "SELECT technique_id, technique_name, COUNT(*) cnt FROM alerts GROUP BY technique_id, technique_name ORDER BY cnt DESC"
     )
     intel_rows = rows("SELECT * FROM intel ORDER BY risk_score DESC LIMIT 10")
+    soar_rows = rows("SELECT * FROM soar_audit ORDER BY timestamp DESC LIMIT 10")
 
     if fmt == "json":
         return jsonify(
@@ -830,6 +1044,7 @@ def export_report():
                 "incidents": inc,
                 "mitre": mitre_rows,
                 "intel": intel_rows,
+                "soar_audit": soar_rows,
             }
         )
 
@@ -841,6 +1056,7 @@ def export_report():
         f"- **Total Normalized Events:** {ev_cnt}",
         f"- **Total Security Alerts:** {len(al)}",
         f"- **Active Incidents:** {sum(1 for x in inc if x['status'] not in ('Resolved','Closed'))}",
+        f"- **SOAR Audited Actions:** {len(soar_rows)}",
         "",
         "## Priority Alerts",
     ]
@@ -852,9 +1068,9 @@ def export_report():
     lines.extend(["", "## MITRE ATT&CK Coverage"])
     for m in mitre_rows:
         lines.append(f"- `{m['technique_id']}` **{m['technique_name']}**: {m['cnt']} detection(s)")
-    lines.extend(["", "## Threat Intelligence Indicators"])
-    for i in intel_rows:
-        lines.append(f"- `{i['indicator']}` ({i['type']}) — {i['reputation']} [{i['risk_score']}/100]: {i['context']}")
+    lines.extend(["", "## SOAR Audit Trail (SHA-256 Chain)"])
+    for s in soar_rows:
+        lines.append(f"- `{s['id']}` **{s['playbook_name']}** -> target `{s['target']}` (`sha256:{s['entry_hash'][:16]}...`)")
 
     md_text = "\n".join(lines) + "\n"
     return Response(
@@ -895,7 +1111,7 @@ def simulate():
             "event_type": "process_execution",
             "action": "started",
             "severity": "HIGH",
-            "message": "powershell.exe -enc SQBFAFgAKABOAGUAdwAtAE8AYgBqAGUAYwB0ACAAUwB5AHMAdABlAG0ALgBOAGUAdAAuAFcAZQBiAEMAbABpAGUAbgB0ACkA download cradle",
+            "message": "powershell.exe -enc SQBFAFgAKABOAGUAdwAtAE8AYgBqAGUAYwB0ACAATgBlAHQALgBXAGUAYgBDAGwAaQBlAG4AdAApACkA download cradle",
         },
         "zero_day_ml": {
             "source_ip": "198.51.100.88",
@@ -918,6 +1134,15 @@ def simulate():
             "port": 443,
             "message": "GET /hr/payroll/db/export_2026.csv HTTP 200",
         },
+        "cred_dump": {
+            "source_ip": "10.24.5.77",
+            "username": "a.chen",
+            "hostname": "ENG-LT-07",
+            "event_type": "process_execution",
+            "action": "started",
+            "severity": "CRITICAL",
+            "message": "rundll32.exe C:\\Windows\\System32\\comsvcs.dll, MiniDump lsass.exe dump.bin full",
+        },
     }
     count = 6 if kind == "brute_force" else 1
     chosen = templates.get(kind, templates["brute_force"])
@@ -926,11 +1151,11 @@ def simulate():
     return jsonify(
         {
             "generated": sum(map(len, created)),
-            "message": f"Generated synthetic telemetry drill ({kind}) and scored with Rules + IsolationForest ML.",
+            "message": f"Generated telemetry drill ({kind}) and scored with Rules + Sigma + UEBA + IsolationForest ML.",
         }
     )
 
 
 if __name__ == "__main__":
     init_db()
-    app.run(host="127.0.0.1", port=int(os.getenv("PORT", 5000)), debug=False)
+    app.run(host="127.0.0.1", port=int(os.getenv("PORT", 5000)), debug=False, threaded=True)

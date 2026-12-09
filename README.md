@@ -1,54 +1,42 @@
-# 🛡️ Nightwatch SOC v2 — AI-Powered Autonomous SIEM & IR Platform
+# 🛡️ Nightwatch SOC v3 — Tier-3 AI SIEM, Sigma Compiler, UEBA, PCAP & SOAR Platform
 
 [![Live Demo](https://img.shields.io/badge/Live%20Demo-Online-3EE097?style=for-the-badge&logo=githubpages&logoColor=black)](https://jeevicyber28.github.io/nightwatch-soc/)
 [![Python](https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white)](https://www.python.org/)
 [![Scikit-Learn](https://img.shields.io/badge/ML-IsolationForest%20%2B%20TF--IDF-F7931E?style=for-the-badge&logo=scikitlearn&logoColor=white)](https://scikit-learn.org/)
-[![Zero Paid APIs](https://img.shields.io/badge/Cost-%240%20Offline%20%26%20Free--Tier-3EE097?style=for-the-badge)](#zero-cost-ai-architecture)
+[![Pytest](https://img.shields.io/badge/Tests-15%20Passed-2EA44F?style=for-the-badge&logo=pytest&logoColor=white)](tests/test_nightwatch.py)
+[![Zero Paid APIs](https://img.shields.io/badge/Cost-%240%20Offline%20%26%20Free--Tier-3EE097?style=for-the-badge)](#zero-cost-architecture)
 
 > 🌐 **Interactive Live Demo:** [https://jeevicyber28.github.io/nightwatch-soc/](https://jeevicyber28.github.io/nightwatch-soc/)
-> *(100% Free Forever · Runs locally with full scikit-learn ML & `psutil` Live Host Collector OR directly in the browser on GitHub Pages)*
+> *(100% Free Forever · Full Flask Tier-3 Engine locally OR interactive browser engine on GitHub Pages)*
 
-![Nightwatch SOC Overview](screenshots/dashboard-alerts.png)
-
----
-
-## 🧠 Why Nightwatch SOC v2 Is Different (Zero Fake Metrics, Real ML & Live Telemetry)
-
-Unlike toy SIEM UIs with static counters or external paid GPT dependencies, **Nightwatch SOC v2** runs a complete, zero-cost defensive pipeline:
-
-- **Unsupervised ML Anomaly Engine (`scikit-learn` `IsolationForest`):** Extracts 10 behavioral & statistical features per event (payload Shannon entropy, exploit token density, symbol ratio, RFC1918 vs external IP, port risk, off-hours deviation, source burst velocity) and scores `0–100` with human-readable feature attributions — catching zero-day obfuscated payloads even when static regex rules miss them (`DET-ML-001`).
-- **TF-IDF MITRE ATT&CK RAG Triage Engine:** Vectorizes a structured MITRE + NIST SP 800-61 containment knowledge base via cosine similarity (`sklearn.feature_extraction.text.TfidfVectorizer`) to generate confidence levels, false-positive likelihoods, kill-chain reconstructions, and copy-ready **Linux UFW/iptables** & **Windows PowerShell** remediation commands.
-- **AI SOC Analyst Copilot (Local ML+RAG + Optional Free Ollama / BYO Key):** Natural-language threat hunting (`POST /api/ai/ask`) grounded in parameterized SQLite queries (`?` bindings only). Works **$0 completely offline** out of the box, auto-detects **Local Ollama (`127.0.0.1:11434`)** if running, and optionally supports session-only free-tier Groq/Gemini keys without storing credentials on disk.
-- **Real Live Host Collector (`psutil` + OS Logs):** `POST /api/collect/host` inspects actual live TCP sockets, listening ports, process command lines (`LOLBins` / encoded PowerShell), and system health (`DESKTOP` / Linux host telemetry) in read-only mode.
-- **Multi-Format Raw Log Pipeline:** `POST /api/ingest/raw` automatically parses and normalizes **SSH/Auth syslog**, **Apache/Nginx Combined Access Logs**, **JSON web telemetry**, **Firewall KV logs (`SRC= DST= DPT=`)**, and **PowerShell/process execution lines**.
-- **Zero-Cost Threat Intelligence (`engine/intel.py`):** Classifies RFC1918 private networks, RFC 5737 TEST-NET lab ranges, and optionally queries free keyless public feeds (**Abuse.ch URLhaus** & **ip-api.com Geo/ASN**) with graceful offline fallback.
-- **100% Honest Database Telemetry:** No fake metric inflation; real dynamic hourly trend buckets, host risk inventory (`GET /api/hosts`), live rule enable/disable toggling (`PATCH /api/rules/<id>`), and downloadable Markdown/JSON IR reports (`GET /api/reports/export`).
-
-![AI Investigation Triage Modal](screenshots/ai-triage-modal.png)
+![Nightwatch SOC Kill-Chain Attack Graph](screenshots/kill-chain-graph.png)
 
 ---
 
-## 🏗️ Pipeline Architecture
+## 🔥 Tier-3 Security Engineering Capabilities ($0 / Zero Paid APIs)
 
-```text
-Live Host (psutil) / Raw Logs / Safe Drills
-                  ↓
-      Multi-Format LogParser (SSH · Nginx/Apache · JSON · Firewall · Process)
-                  ↓
-      EventNormalizer (ECS-Aligned Schema)
-                  ↓
-  ┌───────────────┴────────────────┐
-  ▼                                ▼
-YAML DetectionEngine        IsolationForest ML Model
-(Stateless · Threshold ·    (10-Dim Feature Vector +
- Distinct Port Scan ·        Shannon Entropy + Z-Score
- Sequence Kill-Chain)        Feature Attributions)
-  └───────────────┬────────────────┘
-                  ▼
-       SQLite Persistence + IOC Enrichment (Abuse.ch / RFC1918)
-                  ↓
-    AI SOC Copilot (MITRE TF-IDF RAG + Optional Local Ollama)
-```
+1. **Sigma YAML Rule Compiler & SQL Threat Hunter ([sigma_compiler.py](engine/sigma_compiler.py), [detections/sigma/](detections/sigma/)):**
+   - Parses standard **Sigma YAML rules** (`selection_*`, `filter_*`, `|contains`, `|startswith`, `|endswith`, `|re`, `|all`, AST boolean `and`/`or`/`not`, `1 of`/`all of`) and compiles them simultaneously into Python runtime matchers **and parameterized SQLite `WHERE` clauses** (`COALESCE(...) LIKE LOWER(?)`, custom `REGEXP` SQLite UDF) with live execution in **Sigma Studio**.
+2. **Pure-Python Binary `.pcap` Wire Dissector ([pcap_analyzer.py](engine/pcap_analyzer.py)):**
+   - Parses real little/big-endian `libpcap` captures (`Ethernet II` / `VLAN 802.1Q` / `Raw IPv4` / `TCP` / `UDP` / `DNS` / `HTTP`) without requiring admin drivers or WinPcap. Detects **DNS Tunneling** via subdomain length + Shannon entropy (`>= 3.8` bits), **SYN Port Scans**, cleartext HTTP SQLi probes, and anomalous wire ports — both in Flask Python and in-browser JS `DataView` fallback!
+3. **Stateful UEBA Entity Behavioral Baselines ([ueba.py](engine/ueba.py)):**
+   - Tracks per-user & per-host activity distributions, peer-group volume **Z-scores (`±σ`)**, failure ratios, off-hours drift (`22:00–06:00 UTC`), distinct external IPs, and raises **`DET-UEBA-001`** on unseen-IP off-hours entity shifts.
+4. **Unsupervised ML Anomaly Engine & MITRE TF-IDF RAG ([ai_engine.py](engine/ai_engine.py)):**
+   - **10-Feature `IsolationForest`** (`scikit-learn`) catches obfuscated/zero-day payloads (`DET-ML-001`) with Shannon entropy + Z-score attributions.
+   - **TF-IDF Cosine Similarity RAG** retrieves matching MITRE ATT&CK + NIST SP 800-61 containment playbooks & OS commands (`ufw`, `iptables`, Windows PowerShell).
+   - Auto-detects **Local Ollama (`127.0.0.1:11434`)** if installed or session-only BYO free Groq/Gemini keys — and runs **100% offline at $0** otherwise.
+5. **Kill-Chain Blast Radius Graph & Real-Time SSE Streaming ([graph.py](engine/graph.py), `/api/stream`):**
+   - Renders interactive **Source IP → Identity → Victim Host → MITRE TTP** blast radius graphs on HTML5 Canvas while streaming live events/alerts/SOAR actions over HTTP Server-Sent Events (`EventSource`).
+6. **Autonomous SOAR Playbooks with SHA-256 Hash-Chained Audit Trail ([soar.py](engine/soar.py)):**
+   - Executes firewall blocklist, host isolation, and session revocation playbooks with tamper-evident `prev_hash -> entry_hash` SHA-256 chaining in SQLite `soar_audit`.
+7. **Real Live Machine Telemetry Collector (`psutil`) + Multi-Format Raw Ingestion ([collectors.py](engine/collectors.py), [parser.py](engine/parser.py)):**
+   - Read-only OS socket, port, process, and system telemetry scanner + auto-parsing for SSH `auth.log`, Apache/Nginx Combined Access Logs, JSON web telemetry, Firewall KV logs, and PowerShell execution lines.
+
+| Sigma Compiler & Threat Hunter | Binary .PCAP Dissector & SOAR Audit |
+| :---: | :---: |
+| ![Sigma Studio](screenshots/sigma-studio.png) | ![PCAP Dissector](screenshots/pcap-soar.png) |
+
+![UEBA Entity Baselines](screenshots/ueba-baselines.png)
 
 ---
 
@@ -56,37 +44,35 @@ YAML DetectionEngine        IsolationForest ML Model
 
 ```text
 nightwatch-soc/
-├── index.html                   # Unified AI SIEM UI (Live Flask + GitHub Pages fallback)
-├── dashboard/index.html         # Flask static dashboard (verified byte-synced with index.html)
-├── app.py                       # Flask REST API + SQLite + AI/ML/Host endpoints
-├── requirements.txt             # Free open-source Python dependencies
+├── index.html                   # Unified Tier-3 UI (Flask Live Mode + GitHub Pages Fallback)
+├── dashboard/index.html         # Flask static view (verified byte-synced with index.html)
+├── app.py                       # Flask Tier-3 API + SQLite + SSE Stream Broker
+├── requirements.txt             # Zero-cost Python libraries (Flask, scikit-learn, psutil, PyYAML)
 ├── engine/
 │   ├── ai_engine.py             # IsolationForest ML, Shannon entropy, TF-IDF RAG & AI Copilot
-│   ├── collectors.py            # Real live machine telemetry collector (psutil + OS logs)
+│   ├── sigma_compiler.py        # Sigma YAML AST + Parameterized SQLite Compiler
+│   ├── pcap_analyzer.py         # Binary libpcap wire dissector & DNS tunneling detector
+│   ├── ueba.py                  # Peer-group Z-score & per-entity behavioral baseline engine
+│   ├── graph.py                 # Multi-entity Kill-Chain Attack Graph builder
+│   ├── soar.py                  # SOAR Playbooks + SHA-256 hash-chained audit trail
+│   ├── collectors.py            # Live host socket/process/OS log telemetry collector (psutil)
 │   ├── intel.py                 # Free IOC classifier + Abuse.ch URLhaus / ip-api enrichment
-│   ├── parser.py                # Auto-detecting SSH, Apache/Nginx, JSON, Firewall & Process parser
-│   ├── normalize.py             # Unified ECS event normalizer
-│   ├── detector.py              # YAML rule evaluator (all/any/false-positive filtering)
-│   ├── correlator.py            # Time-window threshold, distinct port scan & kill-chain correlator
-│   ├── ingest.py                # Log file reader / stream tailer
-│   └── main.py                  # Standalone CLI detection + ML pipeline runner
+│   ├── parser.py                # Multi-format SSH, Apache/Nginx, JSON, Firewall & Process parser
+│   ├── normalize.py             # ECS-aligned normalizer
+│   ├── detector.py              # YAML rule evaluator
+│   ├── correlator.py            # Threshold, distinct port scan & kill-chain sequence correlator
+│   └── main.py                  # Standalone CLI SIEM pipeline runner
 ├── detections/
-│   ├── brute_force.yml          # DET-AUTH-001 (T1110)
-│   ├── sql_injection.yml        # DET-WEB-001  (T1190)
-│   ├── suspicious_powershell.yml# DET-END-001  (T1059.001)
-│   ├── port_scan.yml            # DET-NET-001  (T1046)
-│   ├── privilege_escalation.yml # DET-IAM-001  (T1068)
-│   └── insider_exfil.yml        # DET-INS-001  (T1048)
-├── red_team/                    # Safe RFC 5737 synthetic attack log generators
+│   ├── sigma/                   # Standard Sigma YAML rules compiled at startup
+│   └── *.yml                    # Nightwatch YAML detection rules
+├── red_team/                    # Safe RFC 5737 synthetic attack log drills
 └── tests/
-    └── test_nightwatch.py       # 12 unit & Flask API integration tests
+    └── test_nightwatch.py       # 15 unit & Flask Tier-3 integration tests
 ```
 
 ---
 
-## 🚀 Getting Started Locally
-
-### 1. Clone & Install
+## 🚀 Quickstart & Verification
 
 ```bash
 git clone https://github.com/jeevicyber28/nightwatch-soc.git
@@ -95,32 +81,16 @@ python -m venv .venv
 # Windows: .venv\Scripts\activate
 # Linux/macOS: source .venv/bin/activate
 pip install -r requirements.txt
-```
 
-### 2. Run the Full Automated Verification Suite
-
-```bash
+# 1. Run full automated verification (15 tests covering ML, Sigma, PCAP, UEBA, Graph, SOAR, Collector)
 python -m pytest -v
-```
 
-### 3. Run the CLI Log Pipeline or Start the Live AI SIEM Server
-
-```bash
-# Option A: Start Web SIEM Command Center + Live psutil Collector
+# 2. Launch Nightwatch SOC Tier-3 Web Command Center
 python app.py
 # Open http://127.0.0.1:5000
-
-# Option B: Generate Red-Team Logs & Execute CLI Detection + ML Engine
-python red_team/brute_force.py
-python red_team/web_attack.py
-python red_team/insider_threat.py
-python -m engine.main
 ```
-
-### Optional: Connect Free Local Ollama (Zero Cloud Cost)
-If you run [Ollama](https://ollama.com/) locally (`ollama pull llama3.2`), Nightwatch automatically detects `http://127.0.0.1:11434` and enriches alert triages and Copilot hunts with grounded LLM narratives using your SQLite evidence.
 
 ---
 
-## ⚠️ Ethical & Privacy Notice
-All detection checks run locally. Live host collection uses read-only OS inspection (`psutil`). Red-team drills use reserved RFC 5737 (`198.51.100.x`, `203.0.113.x`) documentation ranges only. Never deploy external scans against unauthorized networks.
+## ⚠️ Ethical & Security Notice
+All detections and host telemetry collectors operate strictly in read-only local mode. Synthetic red-team drills and `.pcap` attack captures use RFC 5737 TEST-NET ranges (`198.51.100.x`, `203.0.113.x`) exclusively for defensive engineering validation.
