@@ -1,0 +1,155 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import app as soc_app  # noqa: E402
+from engine.correlator import CorrelationEngine  # noqa: E402
+from engine.detector import DetectionEngine  # noqa: E402
+from engine.normalize import EventNormalizer  # noqa: E402
+from engine.parser import LogParser  # noqa: E402
+
+
+class TestLogEngine:
+    def test_auth_parser_supports_double_space_day_and_dotted_usernames(self):
+        parser = LogParser()
+        line = "Dec  9 11:30:00 auth-01 sshd[4102]: Failed password for invalid user j.smith-ops from 203.0.113.44 port 55112 ssh2"
+        parsed = parser.parse_auth(line)
+        assert parsed["timestamp"] == "Dec  9 11:30:00"
+        assert parsed["action"] == "failed"
+        assert parsed["user"] == "j.smith-ops"
+        assert parsed["src_ip"] == "203.0.113.44"
+
+    def test_web_parser_rejects_non_dict_json(self):
+        parser = LogParser()
+        assert parser.parse_web("123")["error"] == "json_error"
+        assert parser.parse_web("[1, 2, 3]")["error"] == "json_error"
+        ok = parser.parse_web('{"ip": "10.0.0.5", "url": "/login", "status": 401}')
+        assert ok["ip"] == "10.0.0.5"
+
+    def test_detector_and_correlator_threshold_and_false_positive(self):
+        detector = DetectionEngine(str(ROOT / "detections"))
+        correlator = CorrelationEngine()
+        normalizer = EventNormalizer()
+        parser = LogParser()
+
+        for _ in range(4):
+            ev = normalizer.normalize(
+                parser.parse_auth("Dec  9 11:31:00 h sshd[1]: Failed password for admin from 198.51.100.8 port 22"),
+                "auth",
+            )
+            matches = detector.detect(ev)
+            assert len(matches) == 1
+            assert correlator.process(matches[0]) is None
+
+        ev5 = normalizer.normalize(
+            parser.parse_auth("Dec  9 11:31:10 h sshd[1]: Failed password for admin from 198.51.100.8 port 22"),
+            "auth",
+        )
+        m5 = detector.detect(ev5)[0]
+        raw_title_before = m5["title"]
+        alert = correlator.process(m5)
+        assert alert is not None
+        assert alert["rule_id"] == "DET-AUTH-001"
+        assert alert["title"] == "CONFIRMED Brute Force Attack"
+        assert m5["title"] == raw_title_before
+
+        sqli_ev = normalizer.normalize(
+            {"ip": "185.220.101.4", "url": "/search?q=1 UNION SELECT password FROM users", "status": 403},
+            "web",
+        )
+        assert any(m["rule_id"] == "DET-WEB-001" for m in detector.detect(sqli_ev))
+
+        whitelisted = normalizer.normalize(
+            {"ip": "10.0.0.2", "url": "/health?test_sql_param=union+select+1", "status": 200},
+            "web",
+        )
+        assert detector.detect(whitelisted) == []
+
+
+@pytest.fixture()
+def client(tmp_path):
+    db_file = tmp_path / "test_soc.db"
+    soc_app.app.config["TESTING"] = True
+    soc_app.app.config["DB_PATH"] = str(db_file)
+    soc_app.init_db()
+    with soc_app.app.test_client() as test_client:
+        yield test_client
+
+
+class TestNightwatchApi:
+    def test_summary_rules_intel_and_mitre_endpoints(self, client):
+        assert client.get("/api/summary").status_code == 200
+        assert len(client.get("/api/rules").get_json()) >= 8
+        assert len(client.get("/api/intel?q=185.220").get_json()) >= 1
+        assert len(client.get("/api/mitre").get_json()) >= 1
+
+    def test_alert_and_incident_validation_and_404_handling(self, client):
+        bad_alert = client.patch("/api/alerts/ALT-MISSING", json={"status": "Resolved"})
+        assert bad_alert.status_code == 404
+
+        invalid_json_alert = client.patch("/api/alerts/ALT-2401", data="not-json", content_type="application/json")
+        assert invalid_json_alert.status_code == 400
+
+        ok_alert = client.patch("/api/alerts/ALT-2401", json={"status": "Investigating"})
+        assert ok_alert.status_code == 200
+
+        bad_ingest = client.post("/api/events", data="[1,2]", content_type="application/json")
+        assert bad_ingest.status_code == 400
+
+        inc_res = client.post("/api/incidents", json={"title": "Test triage incident", "severity": "HIGH"})
+        assert inc_res.status_code == 201
+        inc_id = inc_res.get_json()["id"]
+
+        assert client.patch(f"/api/incidents/{inc_id}", json={"status": "Resolved"}).status_code == 200
+        assert client.patch("/api/incidents/INC-MISSING", json={"status": "Resolved"}).status_code == 404
+
+    def test_detections_for_sqli_harmless_hyphens_and_port_scan(self, client):
+        harmless = client.post(
+            "/api/events",
+            json={
+                "source_ip": "10.1.2.3",
+                "event_type": "web_request",
+                "action": "allowed",
+                "message": "GET /api/user--profile?tab=overview",
+            },
+        )
+        assert harmless.status_code == 201
+        assert harmless.get_json()["alerts"] == []
+
+        sqli = client.post(
+            "/api/events",
+            json={
+                "source_ip": "10.1.2.4",
+                "event_type": "web_request",
+                "action": "blocked",
+                "message": "GET /search?q=1 UNION SELECT password FROM users",
+            },
+        )
+        assert sqli.status_code == 201
+        assert len(sqli.get_json()["alerts"]) == 1
+
+        scan_alerts = []
+        for port in range(8001, 8009):
+            resp = client.post(
+                "/api/events",
+                json={
+                    "source_ip": "198.51.100.77",
+                    "event_type": "network_connection",
+                    "action": "observed",
+                    "port": port,
+                    "message": f"SYN probe to port {port}",
+                },
+            )
+            assert resp.status_code == 201
+            scan_alerts.extend(resp.get_json()["alerts"])
+        assert len(scan_alerts) == 1
+
+    def test_brute_force_simulation_triggers_alert(self, client):
+        res = client.post("/api/simulate", json={"type": "brute_force"})
+        assert res.status_code == 200
+        assert res.get_json()["generated"] >= 1
