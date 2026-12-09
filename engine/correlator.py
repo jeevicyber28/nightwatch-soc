@@ -1,51 +1,83 @@
 import time
-from datetime import datetime
+
 
 class CorrelationEngine:
+    """Stateful threshold + multi-stage kill-chain correlation engine."""
+
     def __init__(self):
-        # Store active state for threshold rules
-        # Structure: { rule_id: { group_key: [timestamps] } }
         self.threshold_state = {}
-        
-        # Store recent high-risk alerts for sequence correlation
-        # Structure: [ {alert, timestamp} ]
+        self.distinct_state = {}
+        self.recent_failures_by_ip = {}
         self.alert_history = []
 
     def process(self, raw_alert):
-        """
-        Takes a raw alert (match) from Detector.
-        Returns a "Correlated Alert" if a threshold or sequence is met.
-        Otherwise triggers internal state updates.
-        """
-        rule_type = raw_alert.get('type')
-        
-        if rule_type == 'stateless':
-            # Pass-through, but also store for sequence correlation
-            self.alert_history.append({
-                "alert": raw_alert,
-                "timestamp": time.time()
-            })
+        """Evaluate threshold rules, sequence chains, or stateless alerts."""
+        rule_type = raw_alert.get("type", "stateless")
+        self._track_auth_sequence(raw_alert)
+
+        if rule_type == "stateless":
+            self.alert_history.append({"alert": raw_alert, "timestamp": time.time()})
             return raw_alert
 
-        elif rule_type == 'threshold':
+        if rule_type == "threshold":
             return self._process_threshold(raw_alert)
+
+        if rule_type == "distinct_threshold":
+            return self._process_distinct_threshold(raw_alert)
 
         return None
 
-    def _process_threshold(self, alert):
-        """
-        Handles 'threshold' type rules using threshold_config (count, time_window, by_field).
-        """
-        rule_id = alert['rule_id']
-        cfg = alert.get('threshold_config') or {}
-        if not cfg and rule_id != 'DET-AUTH-001':
+    def process_event_sequence(self, normalized_event):
+        """Detect cross-event attack sequences such as Failed Logins -> Successful Login."""
+        ev_type = normalized_event.get("event_type")
+        src_ip = normalized_event.get("src_ip") or normalized_event.get("source_ip")
+        action = normalized_event.get("action") or (normalized_event.get("details") or {}).get("raw_action")
+        if not src_ip or src_ip == "unknown" or ev_type != "authentication":
             return None
 
-        threshold_count = int(cfg.get('count', 5))
-        time_window = float(cfg.get('time_window', 300))
-        by_field = cfg.get('by_field', 'src_ip')
+        now = time.time()
+        window = 300.0
+        hist = [t for t in self.recent_failures_by_ip.get(src_ip, []) if now - t <= window]
+        if action in ("failed", "failure"):
+            hist.append(now)
+            self.recent_failures_by_ip[src_ip] = hist
+            return None
 
-        group_val = self._extract_field(alert.get('event', {}), by_field)
+        if action in ("success", "accepted") and len(hist) >= 3:
+            self.recent_failures_by_ip[src_ip] = []
+            return {
+                "rule_id": "DET-AUTH-002",
+                "title": "CONFIRMED Account Compromise (Kill-Chain Sequence)",
+                "severity": "CRITICAL",
+                "mitre": {"tactic": "Defense Evasion / Initial Access", "technique": "T1078"},
+                "type": "sequence",
+                "correlation_notes": f"{len(hist)} failed logins from {src_ip} followed by successful authentication within 5m",
+                "event": normalized_event,
+            }
+        return None
+
+    def _track_auth_sequence(self, raw_alert):
+        ev = raw_alert.get("event") or {}
+        if ev.get("event_type") == "authentication":
+            action = (ev.get("details") or {}).get("raw_action") or ev.get("action")
+            src_ip = ev.get("src_ip") or ev.get("source_ip")
+            if src_ip and action in ("failed", "failure"):
+                now = time.time()
+                hist = [t for t in self.recent_failures_by_ip.get(src_ip, []) if now - t <= 300.0]
+                hist.append(now)
+                self.recent_failures_by_ip[src_ip] = hist
+
+    def _process_threshold(self, alert):
+        rule_id = alert["rule_id"]
+        cfg = alert.get("threshold_config") or {}
+        if not cfg and rule_id != "DET-AUTH-001":
+            return None
+
+        threshold_count = int(cfg.get("count", 5))
+        time_window = float(cfg.get("time_window", 300))
+        by_field = cfg.get("by_field", "src_ip")
+
+        group_val = self._extract_field(alert.get("event", {}), by_field)
         if not group_val:
             return None
 
@@ -57,10 +89,10 @@ class CorrelationEngine:
         if len(timestamps) >= threshold_count:
             self.threshold_state[key] = []
             correlated = dict(alert)
-            if rule_id == 'DET-AUTH-001':
-                correlated['title'] = "CONFIRMED Brute Force Attack"
-                correlated['severity'] = "HIGH"
-            correlated['correlation_notes'] = (
+            if rule_id == "DET-AUTH-001":
+                correlated["title"] = "CONFIRMED Brute Force Attack"
+                correlated["severity"] = "HIGH"
+            correlated["correlation_notes"] = (
                 f"{threshold_count}+ matching events for {by_field}={group_val} in {int(time_window)}s"
             )
             return correlated
@@ -68,10 +100,40 @@ class CorrelationEngine:
         self.threshold_state[key] = timestamps
         return None
 
+    def _process_distinct_threshold(self, alert):
+        rule_id = alert["rule_id"]
+        cfg = alert.get("threshold_config") or {}
+        threshold_count = int(cfg.get("count", 8))
+        time_window = float(cfg.get("time_window", 120))
+        by_field = cfg.get("by_field", "src_ip")
+        distinct_field = cfg.get("distinct_field", "port")
+
+        group_val = self._extract_field(alert.get("event", {}), by_field)
+        distinct_val = self._extract_field(alert.get("event", {}), distinct_field)
+        if not group_val or distinct_val is None:
+            return None
+
+        key = f"{rule_id}|{group_val}"
+        now = time.time()
+        records = [(ts, val) for ts, val in self.distinct_state.get(key, []) if now - ts <= time_window]
+        records.append((now, str(distinct_val)))
+        distinct_vals = {val for _, val in records}
+
+        if len(distinct_vals) >= threshold_count:
+            self.distinct_state[key] = []
+            correlated = dict(alert)
+            correlated["correlation_notes"] = (
+                f"{len(distinct_vals)} distinct {distinct_field} targets from {by_field}={group_val} in {int(time_window)}s"
+            )
+            return correlated
+
+        self.distinct_state[key] = records
+        return None
+
     @staticmethod
     def _extract_field(event, field_path):
         curr = event
-        for part in str(field_path).split('.'):
+        for part in str(field_path).split("."):
             if isinstance(curr, dict):
                 curr = curr.get(part)
             else:

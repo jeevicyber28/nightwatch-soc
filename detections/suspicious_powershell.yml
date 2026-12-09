@@ -1,0 +1,18 @@
+title: Suspicious PowerShell Execution
+id: DET-END-001
+severity: HIGH
+mitre:
+  tactic: Execution
+  technique: T1059.001
+type: stateless
+description: Detects obfuscated, encoded, or download-cradle PowerShell commands.
+condition:
+  event_type: process_execution
+  fields:
+    - message
+    - details.command
+    - details.url
+  pattern: "powershell.*(-enc|-encodedcommand|downloadstring|downloadfile|invoke-expression|iex|frombase64string)"
+false_positives:
+  - field: message
+    pattern: "legitimate-admin-signed-script"

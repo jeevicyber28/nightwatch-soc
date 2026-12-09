@@ -5,7 +5,7 @@ import os
 
 LOG_FILE = os.path.join(os.path.dirname(__file__), "../logs/auth.log")
 TARGET_IP = "192.168.1.10"
-ATTACKER_IP = "10.0.0.666"
+ATTACKER_IP = "198.51.100.66"
 
 def write_log(message):
     with open(LOG_FILE, "a") as f:

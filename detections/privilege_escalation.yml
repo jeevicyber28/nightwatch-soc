@@ -1,0 +1,20 @@
+title: Administrative Privilege Escalation
+id: DET-IAM-001
+severity: CRITICAL
+mitre:
+  tactic: Privilege Escalation
+  technique: T1068
+type: stateless
+description: Detects unexpected administrative privilege grants, sudo root abuse, or local admin group modification.
+condition:
+  any:
+    - event_type: privilege_change
+      fields:
+        - action
+        - message
+        - details.raw_action
+      pattern: "(granted|added|sudo|usermod|visudo|localgroup administrators|4672)"
+    - fields:
+        - message
+        - details.command
+      pattern: "(net localgroup administrators|usermod -aG sudo|chmod \\+s )"

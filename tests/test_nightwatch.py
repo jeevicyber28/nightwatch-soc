@@ -1,4 +1,5 @@
 import json
+import socket
 import sys
 from pathlib import Path
 
@@ -8,6 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import app as soc_app  # noqa: E402
+from engine.ai_engine import BehavioralAnomalyModel, MitreRagEngine  # noqa: E402
 from engine.correlator import CorrelationEngine  # noqa: E402
 from engine.detector import DetectionEngine  # noqa: E402
 from engine.normalize import EventNormalizer  # noqa: E402
@@ -30,6 +32,19 @@ class TestLogEngine:
         assert parser.parse_web("[1, 2, 3]")["error"] == "json_error"
         ok = parser.parse_web('{"ip": "10.0.0.5", "url": "/login", "status": 401}')
         assert ok["ip"] == "10.0.0.5"
+
+    def test_parser_multi_format_apache_and_auto_detection(self):
+        parser = LogParser()
+        src1, p1 = parser.parse_auto(
+            '185.220.101.4 - - [09/Dec/2026:14:20:01 +0000] "GET /login?id=1 HTTP/1.1" 403 421 "-" "sqlmap/1.7"'
+        )
+        assert src1 == "web"
+        assert p1["ip"] == "185.220.101.4"
+        assert p1["status"] == 403
+
+        src2, p2 = parser.parse_auto("powershell.exe -enc SQBFAFgA downloadstring")
+        assert src2 == "process"
+        assert "powershell" in p2["command"]
 
     def test_detector_and_correlator_threshold_and_false_positive(self):
         detector = DetectionEngine(str(ROOT / "detections"))
@@ -70,6 +85,40 @@ class TestLogEngine:
         )
         assert detector.detect(whitelisted) == []
 
+    def test_ml_anomaly_and_mitre_rag_engines(self):
+        ml = BehavioralAnomalyModel()
+        benign = ml.score_event(
+            {
+                "source_ip": "10.24.1.15",
+                "event_type": "web_request",
+                "action": "allowed",
+                "port": 443,
+                "timestamp": "2026-12-09T14:00:00+00:00",
+                "message": "GET /dashboard/overview HTTP 200",
+            },
+            recent_src_count=1,
+        )
+        outlier = ml.score_event(
+            {
+                "source_ip": "198.51.100.88",
+                "event_type": "process_execution",
+                "action": "blocked",
+                "port": 4444,
+                "timestamp": "2026-12-09T03:15:00+00:00",
+                "message": "powershell.exe -enc SQBFAFgAKABOAGUAdwAtAE8AYgBqAGUAYwB0ACAATgBlAHQALgBXAGUAYgBDAGwAaQBlAG4AdAApACkA==",
+            },
+            recent_src_count=9,
+        )
+        assert benign["score"] < 55
+        assert outlier["score"] >= 75
+        assert outlier["is_anomaly"] is True
+        assert len(outlier["reasons"]) >= 1
+
+        rag = MitreRagEngine()
+        ps_hits = rag.retrieve("encoded powershell base64 download execution", top_k=2)
+        assert ps_hits[0]["technique_id"] == "T1059.001"
+        assert ps_hits[0]["similarity"] > 0.1
+
 
 @pytest.fixture()
 def client(tmp_path):
@@ -83,8 +132,11 @@ def client(tmp_path):
 
 class TestNightwatchApi:
     def test_summary_rules_intel_and_mitre_endpoints(self, client):
-        assert client.get("/api/summary").status_code == 200
-        assert len(client.get("/api/rules").get_json()) >= 8
+        summary = client.get("/api/summary")
+        assert summary.status_code == 200
+        # Real seeded count without synthetic padding (+1248 removed)
+        assert summary.get_json()["events"] == 6
+        assert len(client.get("/api/rules").get_json()) >= 10
         assert len(client.get("/api/intel?q=185.220").get_json()) >= 1
         assert len(client.get("/api/mitre").get_json()) >= 1
 
@@ -149,7 +201,64 @@ class TestNightwatchApi:
             scan_alerts.extend(resp.get_json()["alerts"])
         assert len(scan_alerts) == 1
 
-    def test_brute_force_simulation_triggers_alert(self, client):
+    def test_brute_force_and_zero_day_ml_simulations(self, client):
         res = client.post("/api/simulate", json={"type": "brute_force"})
         assert res.status_code == 200
         assert res.get_json()["generated"] >= 1
+
+        ml_res = client.post("/api/simulate", json={"type": "zero_day_ml"})
+        assert ml_res.status_code == 200
+        assert ml_res.get_json()["generated"] >= 1
+
+    def test_raw_log_ingestion_and_live_host_collector(self, client):
+        raw_payload = "\n".join(
+            [
+                '185.220.101.4 - - [09/Dec/2026:14:20:01 +0000] "GET /products?id=1 UNION SELECT password FROM users HTTP/1.1" 403 512 "-" "sqlmap"',
+                'powershell.exe -NoP -enc SQBFAFgAKABOAGUAdwAtAE8AYgBqAGUAYwB0ACAATgBlAHQALgBXAGUAYgBDAGwAaQBlAG4AdAApACkA== downloadstring',
+            ]
+        )
+        ingest_resp = client.post("/api/ingest/raw", json={"logs": raw_payload})
+        assert ingest_resp.status_code == 201
+        body = ingest_resp.get_json()
+        assert body["ingested"] == 2
+        assert body["alerts_triggered"] >= 2
+
+        host_resp = client.post("/api/collect/host", json={})
+        assert host_resp.status_code == 201
+        hdata = host_resp.get_json()
+        assert hdata["hostname"] == socket.gethostname()
+        assert hdata["total_processes_scanned"] > 0
+        assert hdata["events_ingested"] >= 1
+
+    def test_ai_triage_ask_hosts_intel_rule_toggle_and_export(self, client):
+        triage = client.post("/api/ai/triage", json={"alert_id": "ALT-2403", "backend": "local-ml-rag"})
+        assert triage.status_code == 200
+        tdata = triage.get_json()
+        assert tdata["alert_id"] == "ALT-2403"
+        assert tdata["ml_analysis"]["score"] >= 70
+        assert len(tdata["remediation_commands"]) == 2
+        assert len(tdata["containment_steps"]) >= 1
+
+        ask = client.post("/api/ai/ask", json={"question": "Show critical threats on WS-042", "backend": "local-ml-rag"})
+        assert ask.status_code == 200
+        assert len(ask.get_json()["matched_alerts"]) >= 1
+
+        hosts = client.get("/api/hosts")
+        assert hosts.status_code == 200
+        assert any(h["hostname"] == "WS-042" for h in hosts.get_json())
+
+        intel = client.post("/api/intel/enrich", json={"indicator": "198.51.100.44", "allow_network": False})
+        assert intel.status_code == 200
+        assert intel.get_json()["reputation"] == "Lab Simulator"
+
+        toggle = client.patch("/api/rules/DET-NET-002", json={"enabled": False})
+        assert toggle.status_code == 200
+
+        md = client.get("/api/reports/export?format=md")
+        assert md.status_code == 200
+        assert "Nightwatch SOC" in md.get_data(as_text=True)
+
+    def test_dashboard_and_root_index_stay_in_sync(self):
+        root_html = (ROOT / "index.html").read_text(encoding="utf-8")
+        dash_html = (ROOT / "dashboard" / "index.html").read_text(encoding="utf-8")
+        assert root_html == dash_html

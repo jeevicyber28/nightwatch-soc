@@ -1,1 +1,314 @@
-[]
+[
+  {
+    "rule_id": "DET-AUTH-001",
+    "title": "CONFIRMED Brute Force Attack",
+    "severity": "HIGH",
+    "mitre": {
+      "tactic": "Credential Access",
+      "technique": "T1110"
+    },
+    "type": "threshold",
+    "threshold_config": {
+      "count": 5,
+      "time_window": 300,
+      "by_field": "src_ip"
+    },
+    "description": "",
+    "event": {
+      "event_type": "authentication",
+      "outcome": "failure",
+      "action": "failed",
+      "user": "root",
+      "username": "root",
+      "src_ip": "198.51.100.66",
+      "source_ip": "198.51.100.66",
+      "destination_ip": "10.24.1.10",
+      "hostname": "AUTH-HOST",
+      "port": 22,
+      "severity": "HIGH",
+      "message": "Dec 09 22:45:07 sshd[1234]: Failed password for user root from 198.51.100.66 port 22 ssh2",
+      "timestamp": "Dec 09 22:45:07",
+      "details": {
+        "raw_action": "failed",
+        "port": 22
+      },
+      "ml_score": 66,
+      "ml_reasons": [
+        "High payload Shannon entropy (4.596 bits)",
+        "Off-hours activity window (22:00-06:00 UTC)"
+      ]
+    },
+    "correlation_notes": "5+ matching events for src_ip=198.51.100.66 in 300s"
+  },
+  {
+    "rule_id": "DET-AUTH-002",
+    "title": "CONFIRMED Account Compromise (Kill-Chain Sequence)",
+    "severity": "CRITICAL",
+    "mitre": {
+      "tactic": "Defense Evasion / Initial Access",
+      "technique": "T1078"
+    },
+    "type": "sequence",
+    "correlation_notes": "14 failed logins from 198.51.100.66 followed by successful authentication within 5m",
+    "event": {
+      "event_type": "authentication",
+      "outcome": "success",
+      "action": "success",
+      "user": "root",
+      "username": "root",
+      "src_ip": "198.51.100.66",
+      "source_ip": "198.51.100.66",
+      "destination_ip": "10.24.1.10",
+      "hostname": "AUTH-HOST",
+      "port": 22,
+      "severity": "MEDIUM",
+      "message": "Dec 09 22:45:07 sshd[1234]: Accepted password for root from 198.51.100.66 port 22 ssh2",
+      "timestamp": "Dec 09 22:45:07",
+      "details": {
+        "raw_action": "accepted",
+        "port": 22
+      },
+      "ml_score": 66,
+      "ml_reasons": [
+        "High payload Shannon entropy (4.537 bits)",
+        "Off-hours activity window (22:00-06:00 UTC)"
+      ]
+    }
+  },
+  {
+    "rule_id": "DET-WEB-001",
+    "title": "SQL Injection Detected",
+    "severity": "HIGH",
+    "mitre": {
+      "tactic": "Initial Access",
+      "technique": "T1190"
+    },
+    "type": "stateless",
+    "threshold_config": {},
+    "description": "",
+    "event": {
+      "event_type": "web_traffic",
+      "outcome": "success",
+      "action": "allowed",
+      "user": "unknown",
+      "username": "unknown",
+      "src_ip": "198.51.100.66",
+      "source_ip": "198.51.100.66",
+      "destination_ip": "10.24.1.21",
+      "hostname": "WEB-01",
+      "port": 443,
+      "severity": "LOW",
+      "message": "GET /products?id=1 OR 1=1 HTTP 200 (Mozilla/5.0 (HackerEdition))",
+      "timestamp": "2026-12-09T22:45:07.793965",
+      "details": {
+        "method": "GET",
+        "user_agent": "Mozilla/5.0 (HackerEdition)",
+        "url": "/products?id=1 OR 1=1",
+        "status": 200
+      },
+      "ml_score": 68,
+      "ml_reasons": [
+        "High payload Shannon entropy (4.853 bits)",
+        "Suspicious exploit/execution token density",
+        "Elevated special-symbol ratio (0.12)",
+        "Off-hours activity window (22:00-06:00 UTC)"
+      ]
+    }
+  },
+  {
+    "rule_id": "DET-WEB-001",
+    "title": "SQL Injection Detected",
+    "severity": "HIGH",
+    "mitre": {
+      "tactic": "Initial Access",
+      "technique": "T1190"
+    },
+    "type": "stateless",
+    "threshold_config": {},
+    "description": "",
+    "event": {
+      "event_type": "web_traffic",
+      "outcome": "success",
+      "action": "allowed",
+      "user": "unknown",
+      "username": "unknown",
+      "src_ip": "198.51.100.66",
+      "source_ip": "198.51.100.66",
+      "destination_ip": "10.24.1.21",
+      "hostname": "WEB-01",
+      "port": 443,
+      "severity": "LOW",
+      "message": "GET /products?id=1 UNION SELECT user, password FROM users HTTP 200 (Mozilla/5.0 (HackerEdition))",
+      "timestamp": "2026-12-09T22:45:07.995233",
+      "details": {
+        "method": "GET",
+        "user_agent": "Mozilla/5.0 (HackerEdition)",
+        "url": "/products?id=1 UNION SELECT user, password FROM users",
+        "status": 200
+      },
+      "ml_score": 57,
+      "ml_reasons": [
+        "High payload Shannon entropy (5.062 bits)",
+        "Suspicious exploit/execution token density",
+        "Off-hours activity window (22:00-06:00 UTC)"
+      ]
+    }
+  },
+  {
+    "rule_id": "DET-WEB-001",
+    "title": "SQL Injection Detected",
+    "severity": "HIGH",
+    "mitre": {
+      "tactic": "Initial Access",
+      "technique": "T1190"
+    },
+    "type": "stateless",
+    "threshold_config": {},
+    "description": "",
+    "event": {
+      "event_type": "web_traffic",
+      "outcome": "success",
+      "action": "allowed",
+      "user": "unknown",
+      "username": "unknown",
+      "src_ip": "198.51.100.66",
+      "source_ip": "198.51.100.66",
+      "destination_ip": "10.24.1.21",
+      "hostname": "WEB-01",
+      "port": 443,
+      "severity": "LOW",
+      "message": "GET /products?id=1; DROP TABLE users HTTP 200 (Mozilla/5.0 (HackerEdition))",
+      "timestamp": "2026-12-09T22:45:08.196846",
+      "details": {
+        "method": "GET",
+        "user_agent": "Mozilla/5.0 (HackerEdition)",
+        "url": "/products?id=1; DROP TABLE users",
+        "status": 200
+      },
+      "ml_score": 57,
+      "ml_reasons": [
+        "High payload Shannon entropy (5.022 bits)",
+        "Suspicious exploit/execution token density",
+        "Off-hours activity window (22:00-06:00 UTC)"
+      ]
+    }
+  },
+  {
+    "rule_id": "DET-INS-001",
+    "title": "Insider Sensitive Data Access & Exfiltration Risk",
+    "severity": "HIGH",
+    "mitre": {
+      "tactic": "Exfiltration",
+      "technique": "T1048"
+    },
+    "type": "stateless",
+    "threshold_config": {},
+    "description": "Detects unauthorized enumeration or exfiltration patterns targeting payroll, blueprints, credentials, or secrets.",
+    "event": {
+      "event_type": "web_traffic",
+      "outcome": "success",
+      "action": "allowed",
+      "user": "unknown",
+      "username": "unknown",
+      "src_ip": "10.0.0.50",
+      "source_ip": "10.0.0.50",
+      "destination_ip": "10.24.1.21",
+      "hostname": "WEB-01",
+      "port": 443,
+      "severity": "LOW",
+      "message": "GET /hr/payroll/db HTTP 200 (Mozilla/5.0 (CorporateLaptop))",
+      "timestamp": "2026-12-09T22:45:08.465481",
+      "details": {
+        "method": "GET",
+        "user_agent": "Mozilla/5.0 (CorporateLaptop)",
+        "url": "/hr/payroll/db",
+        "status": 200
+      },
+      "ml_score": 65,
+      "ml_reasons": [
+        "High payload Shannon entropy (4.548 bits)",
+        "Suspicious exploit/execution token density",
+        "Elevated special-symbol ratio (0.14)",
+        "Off-hours activity window (22:00-06:00 UTC)"
+      ]
+    }
+  },
+  {
+    "rule_id": "DET-INS-001",
+    "title": "Insider Sensitive Data Access & Exfiltration Risk",
+    "severity": "HIGH",
+    "mitre": {
+      "tactic": "Exfiltration",
+      "technique": "T1048"
+    },
+    "type": "stateless",
+    "threshold_config": {},
+    "description": "Detects unauthorized enumeration or exfiltration patterns targeting payroll, blueprints, credentials, or secrets.",
+    "event": {
+      "event_type": "web_traffic",
+      "outcome": "success",
+      "action": "allowed",
+      "user": "unknown",
+      "username": "unknown",
+      "src_ip": "10.0.0.50",
+      "source_ip": "10.0.0.50",
+      "destination_ip": "10.24.1.21",
+      "hostname": "WEB-01",
+      "port": 443,
+      "severity": "LOW",
+      "message": "GET /eng/blueprints/secret HTTP 200 (Mozilla/5.0 (CorporateLaptop))",
+      "timestamp": "2026-12-09T22:45:08.973893",
+      "details": {
+        "method": "GET",
+        "user_agent": "Mozilla/5.0 (CorporateLaptop)",
+        "url": "/eng/blueprints/secret",
+        "status": 200
+      },
+      "ml_score": 35,
+      "ml_reasons": [
+        "High payload Shannon entropy (4.689 bits)",
+        "Off-hours activity window (22:00-06:00 UTC)"
+      ]
+    }
+  },
+  {
+    "rule_id": "DET-INS-001",
+    "title": "Insider Sensitive Data Access & Exfiltration Risk",
+    "severity": "HIGH",
+    "mitre": {
+      "tactic": "Exfiltration",
+      "technique": "T1048"
+    },
+    "type": "stateless",
+    "threshold_config": {},
+    "description": "Detects unauthorized enumeration or exfiltration patterns targeting payroll, blueprints, credentials, or secrets.",
+    "event": {
+      "event_type": "web_traffic",
+      "outcome": "success",
+      "action": "allowed",
+      "user": "unknown",
+      "username": "unknown",
+      "src_ip": "10.0.0.50",
+      "source_ip": "10.0.0.50",
+      "destination_ip": "10.24.1.21",
+      "hostname": "WEB-01",
+      "port": 443,
+      "severity": "LOW",
+      "message": "GET /admin/keys HTTP 200 (Mozilla/5.0 (CorporateLaptop))",
+      "timestamp": "2026-12-09T22:45:09.474860",
+      "details": {
+        "method": "GET",
+        "user_agent": "Mozilla/5.0 (CorporateLaptop)",
+        "url": "/admin/keys",
+        "status": 200
+      },
+      "ml_score": 65,
+      "ml_reasons": [
+        "High payload Shannon entropy (4.725 bits)",
+        "Suspicious exploit/execution token density",
+        "Elevated special-symbol ratio (0.12)",
+        "Off-hours activity window (22:00-06:00 UTC)"
+      ]
+    }
+  }
+]

@@ -1,0 +1,15 @@
+title: Network Port Scan Activity
+id: DET-NET-001
+severity: MEDIUM
+mitre:
+  tactic: Discovery
+  technique: T1046
+type: distinct_threshold
+description: Detects one source touching 8 or more distinct ports within 2 minutes.
+condition:
+  event_type: network_connection
+threshold_config:
+  count: 8
+  time_window: 120
+  by_field: src_ip
+  distinct_field: port

@@ -1,0 +1,16 @@
+title: Insider Sensitive Data Access & Exfiltration Risk
+id: DET-INS-001
+severity: HIGH
+mitre:
+  tactic: Exfiltration
+  technique: T1048
+type: stateless
+description: Detects unauthorized enumeration or exfiltration patterns targeting payroll, blueprints, credentials, or secrets.
+condition:
+  fields:
+    - details.url
+    - message
+  pattern: "(/hr/payroll|/eng/blueprints|/admin/keys|\\.env|/etc/shadow|/etc/passwd|mimikatz|lsass)"
+false_positives:
+  - field: details.url
+    pattern: "healthcheck"

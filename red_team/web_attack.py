@@ -4,7 +4,7 @@ from datetime import datetime
 import os
 
 LOG_FILE = os.path.join(os.path.dirname(__file__), "../logs/web_access.log")
-ATTACKER_IP = "10.0.0.666"
+ATTACKER_IP = "198.51.100.66"
 
 def write_log(data):
     with open(LOG_FILE, "a") as f:
