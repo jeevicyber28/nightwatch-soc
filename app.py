@@ -7,6 +7,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 DB = os.path.join(ROOT, 'soc.db')
 app = Flask(__name__, static_folder=os.path.join(ROOT, 'dashboard'), static_url_path='')
 CORS(app)
+app.config['DB_PATH'] = os.getenv('NIGHTWATCH_DB', DB)
 
 RULES = [
     ('DET-AUTH-001','Brute Force','HIGH','T1110','Brute Force','5 failed logins from one IP in 5 minutes'),
@@ -20,23 +21,30 @@ RULES = [
 ]
 
 def connect():
-    c = sqlite3.connect(DB); c.row_factory = sqlite3.Row; return c
+    db_path = app.config.get('DB_PATH') or os.getenv('NIGHTWATCH_DB', DB)
+    c = sqlite3.connect(db_path)
+    c.row_factory = sqlite3.Row
+    return c
 
 def now(): return datetime.now(timezone.utc).isoformat()
 
 def init_db():
     db = connect()
-    db.executescript('''
-    CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, timestamp TEXT, source_ip TEXT, destination_ip TEXT, username TEXT, hostname TEXT, event_type TEXT, action TEXT, severity TEXT, message TEXT, raw TEXT, country TEXT, port INTEGER);
-    CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, rule_id TEXT, detection_name TEXT, severity TEXT, timestamp TEXT, source_ip TEXT, destination TEXT, username TEXT, description TEXT, evidence TEXT, technique_id TEXT, technique_name TEXT, status TEXT DEFAULT 'New', event_id TEXT);
-    CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY, title TEXT, severity TEXT, status TEXT, detection_source TEXT, affected_host TEXT, source_ip TEXT, timeline TEXT, evidence TEXT, notes TEXT, response_actions TEXT, resolution TEXT, created_at TEXT, updated_at TEXT);
-    CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, name TEXT, severity TEXT, technique_id TEXT, technique_name TEXT, description TEXT, enabled INTEGER DEFAULT 1, threshold INTEGER DEFAULT 5, window_seconds INTEGER DEFAULT 300);
-    CREATE TABLE IF NOT EXISTS intel (indicator TEXT PRIMARY KEY, type TEXT, reputation TEXT, risk_score INTEGER, first_seen TEXT, last_seen TEXT, related_alerts INTEGER, context TEXT);
-    ''')
-    if db.execute('SELECT COUNT(*) FROM rules').fetchone()[0] == 0:
-        db.executemany('INSERT INTO rules VALUES (?,?,?,?,?,?,1,5,300)', RULES)
-    if db.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 0: seed(db)
-    db.commit(); db.close()
+    try:
+        db.executescript('''
+        CREATE TABLE IF NOT EXISTS events (id TEXT PRIMARY KEY, timestamp TEXT, source_ip TEXT, destination_ip TEXT, username TEXT, hostname TEXT, event_type TEXT, action TEXT, severity TEXT, message TEXT, raw TEXT, country TEXT, port INTEGER);
+        CREATE TABLE IF NOT EXISTS alerts (id TEXT PRIMARY KEY, rule_id TEXT, detection_name TEXT, severity TEXT, timestamp TEXT, source_ip TEXT, destination TEXT, username TEXT, description TEXT, evidence TEXT, technique_id TEXT, technique_name TEXT, status TEXT DEFAULT 'New', event_id TEXT);
+        CREATE TABLE IF NOT EXISTS incidents (id TEXT PRIMARY KEY, title TEXT, severity TEXT, status TEXT, detection_source TEXT, affected_host TEXT, source_ip TEXT, timeline TEXT, evidence TEXT, notes TEXT, response_actions TEXT, resolution TEXT, created_at TEXT, updated_at TEXT);
+        CREATE TABLE IF NOT EXISTS rules (id TEXT PRIMARY KEY, name TEXT, severity TEXT, technique_id TEXT, technique_name TEXT, description TEXT, enabled INTEGER DEFAULT 1, threshold INTEGER DEFAULT 5, window_seconds INTEGER DEFAULT 300);
+        CREATE TABLE IF NOT EXISTS intel (indicator TEXT PRIMARY KEY, type TEXT, reputation TEXT, risk_score INTEGER, first_seen TEXT, last_seen TEXT, related_alerts INTEGER, context TEXT);
+        ''')
+        if db.execute('SELECT COUNT(*) FROM rules').fetchone()[0] == 0:
+            db.executemany('INSERT INTO rules VALUES (?,?,?,?,?,?,1,5,300)', RULES)
+        if db.execute('SELECT COUNT(*) FROM events').fetchone()[0] == 0:
+            seed(db)
+        db.commit()
+    finally:
+        db.close()
 
 def seed(db):
     base = datetime.now(timezone.utc)
@@ -63,31 +71,79 @@ def seed(db):
     db.executemany('INSERT OR REPLACE INTO intel VALUES (?,?,?,?,?,?,?,?)', [('185.220.101.4','IP','Malicious',96,'2025-11-04','2026-09-01',3,'Tor exit node; web exploitation activity'),('10.24.8.19','IP','Suspicious',72,'2026-08-25','2026-09-01',1,'Unusual source for privileged user'),('evil-update.example','Domain','Malicious',89,'2026-02-12','2026-08-30',2,'Phishing infrastructure')])
 
 def rows(sql, args=()):
-    db=connect(); data=[dict(r) for r in db.execute(sql,args).fetchall()]; db.close(); return data
+    db = connect()
+    try:
+        return [dict(r) for r in db.execute(sql, args).fetchall()]
+    finally:
+        db.close()
 
 def event_from_payload(p):
     return {'id':'evt-'+uuid.uuid4().hex[:10], 'timestamp':p.get('timestamp',now()), 'source_ip':p.get('source_ip') or p.get('ip','unknown'), 'destination_ip':p.get('destination_ip','10.24.1.10'), 'username':p.get('username') or p.get('user','unknown'), 'hostname':p.get('hostname') or p.get('host','unknown'), 'event_type':p.get('event_type','security_event'), 'action':p.get('action','observed'), 'severity':p.get('severity','MEDIUM'), 'message':p.get('message','Normalized security event'), 'raw':json.dumps(p), 'country':p.get('country','US'), 'port':p.get('port')}
 
 def detect(e):
-    text=e['message'].lower(); matches=[]
-    if e['event_type']=='authentication' and e['action']=='failed':
-        recent=rows("SELECT id FROM events WHERE source_ip=? AND event_type='authentication' AND action='failed' ORDER BY timestamp DESC LIMIT 5",(e['source_ip'],))
-        if len(recent)>=4: matches.append(('DET-AUTH-001','Brute Force','HIGH','T1110','Brute Force','Five or more failed login attempts in a five-minute window.'))
-    if e['event_type']=='authentication' and e['action'] in ('success','accepted'):
-        prior=rows("SELECT id FROM events WHERE source_ip=? AND event_type='authentication' AND action IN ('failed','failure') ORDER BY timestamp DESC LIMIT 5",(e['source_ip'],))
-        if len(prior)>=3: matches.append(('DET-AUTH-002','Account Compromise','CRITICAL','T1078','Valid Accounts','Failed login burst followed by a successful authentication.'))
-    if e['event_type']=='web_request' and re.search(r'union\s+select|or\s+1\s*=\s*1|drop\s+table|--',text): matches.append(('DET-WEB-001','SQL Injection','HIGH','T1190','Exploit Public-Facing Application','SQL injection pattern detected in request.'))
-    if e['event_type']=='process_execution' and ('powershell' in text and ('-enc' in text or 'download' in text or 'invoke-' in text)): matches.append(('DET-END-001','Suspicious PowerShell','HIGH','T1059.001','PowerShell','Encoded or download-oriented PowerShell command detected.'))
-    if e['event_type']=='privilege_change' and e['action'] in ('granted','added'): matches.append(('DET-IAM-001','Privilege Escalation','CRITICAL','T1068','Exploitation for Privilege Escalation','Administrative privilege change requires review.'))
-    if e['source_ip'] in ('185.220.101.4','45.155.205.233'): matches.append(('DET-NET-002','Suspicious IP','HIGH','T1071','Application Layer Protocol','Connection to a known suspicious indicator.'))
+    text = str(e.get('message') or '').lower()
+    matches = []
+    cutoff_5m = (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+    cutoff_2m = (datetime.now(timezone.utc) - timedelta(minutes=2)).isoformat()
+
+    if e['event_type'] == 'authentication' and e['action'] in ('failed', 'failure'):
+        recent = rows(
+            "SELECT id FROM events WHERE source_ip=? AND event_type='authentication' "
+            "AND action IN ('failed','failure') AND timestamp >= ? ORDER BY timestamp DESC LIMIT 5",
+            (e['source_ip'], cutoff_5m)
+        )
+        if len(recent) >= 5:
+            matches.append(('DET-AUTH-001','Brute Force','HIGH','T1110','Brute Force','Five or more failed login attempts in a five-minute window.'))
+
+    if e['event_type'] == 'authentication' and e['action'] in ('success', 'accepted'):
+        prior = rows(
+            "SELECT id FROM events WHERE source_ip=? AND event_type='authentication' "
+            "AND action IN ('failed','failure') AND timestamp >= ? ORDER BY timestamp DESC LIMIT 5",
+            (e['source_ip'], cutoff_5m)
+        )
+        if len(prior) >= 3:
+            matches.append(('DET-AUTH-002','Account Compromise','CRITICAL','T1078','Valid Accounts','Failed login burst followed by a successful authentication.'))
+
+    if e.get('port') is not None and e['source_ip'] != 'unknown':
+        ports = rows(
+            "SELECT DISTINCT port FROM events WHERE source_ip=? AND port IS NOT NULL AND timestamp >= ?",
+            (e['source_ip'], cutoff_2m)
+        )
+        if len(ports) >= 8:
+            matches.append(('DET-NET-001','Port Scan','MEDIUM','T1046','Network Service Scanning','One source touched 8+ distinct destination ports within 2 minutes.'))
+
+    if e['event_type'] == 'web_request' and re.search(r'(?:\bunion\s+select\b|\bor\s+1\s*=\s*1\b|\bdrop\s+table\b|;\s*--|\s--(?:\s|$))', text):
+        matches.append(('DET-WEB-001','SQL Injection','HIGH','T1190','Exploit Public-Facing Application','SQL injection pattern detected in request.'))
+    if e['event_type'] == 'process_execution' and ('powershell' in text and ('-enc' in text or 'download' in text or 'invoke-' in text)):
+        matches.append(('DET-END-001','Suspicious PowerShell','HIGH','T1059.001','PowerShell','Encoded or download-oriented PowerShell command detected.'))
+    if e['event_type'] == 'privilege_change' and e['action'] in ('granted','added'):
+        matches.append(('DET-IAM-001','Privilege Escalation','CRITICAL','T1068','Exploitation for Privilege Escalation','Administrative privilege change requires review.'))
+    if e['source_ip'] in ('185.220.101.4','45.155.205.233'):
+        matches.append(('DET-NET-002','Suspicious IP','HIGH','T1071','Application Layer Protocol','Connection to a known suspicious indicator.'))
     return matches
 
 def insert_event(p):
-    e=event_from_payload(p); db=connect(); db.execute('INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)',tuple(e.values())); db.commit(); db.close()
-    alerts=[]
-    for rid,name,sev,tid,tname,desc in detect(e):
-        aid='ALT-'+uuid.uuid4().hex[:8].upper(); db=connect(); db.execute('INSERT INTO alerts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(aid,rid,name,sev,e['timestamp'],e['source_ip'],e['hostname'],e['username'],desc,e['message'],tid,tname,'New',e['id'])); db.commit(); db.close(); alerts.append(aid)
-    return e,alerts
+    e = event_from_payload(p)
+    db = connect()
+    try:
+        db.execute('INSERT INTO events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)', tuple(e.values()))
+        db.commit()
+    finally:
+        db.close()
+
+    alerts = []
+    matched = detect(e)
+    if matched:
+        db = connect()
+        try:
+            for rid,name,sev,tid,tname,desc in matched:
+                aid = 'ALT-'+uuid.uuid4().hex[:8].upper()
+                db.execute('INSERT INTO alerts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(aid,rid,name,sev,e['timestamp'],e['source_ip'],e['hostname'],e['username'],desc,e['message'],tid,tname,'New',e['id']))
+                alerts.append(aid)
+            db.commit()
+        finally:
+            db.close()
+    return e, alerts
 
 @app.route('/')
 def index():
@@ -103,9 +159,20 @@ def summary():
 def alerts(): return jsonify(rows('SELECT * FROM alerts ORDER BY timestamp DESC'))
 @app.patch('/api/alerts/<aid>')
 def alert_update(aid):
-    status=request.json.get('status');
-    if status not in ['New','Investigating','Resolved','False Positive']: return jsonify({'error':'Invalid status'}),400
-    db=connect(); db.execute('UPDATE alerts SET status=? WHERE id=?',(status,aid)); db.commit(); db.close(); return jsonify({'ok':True})
+    payload = request.get_json(silent=True) or {}
+    status = payload.get('status')
+    if status not in ['New','Investigating','Resolved','False Positive']:
+        return jsonify({'error':'Invalid status'}), 400
+    db = connect()
+    try:
+        cur = db.execute('UPDATE alerts SET status=? WHERE id=?', (status, aid))
+        db.commit()
+        if cur.rowcount == 0:
+            return jsonify({'error':'Alert not found'}), 404
+    finally:
+        db.close()
+    return jsonify({'ok':True})
+
 @app.get('/api/events')
 def events():
     q=request.args.get('q','%'); args=[]; where=[]
@@ -113,21 +180,47 @@ def events():
         if request.args.get(col): where.append(f'{col} LIKE ?'); args.append('%'+request.args[col]+'%')
     if q!='%': where.append('(message LIKE ? OR source_ip LIKE ? OR username LIKE ?)'); args += ['%'+q+'%']*3
     return jsonify(rows('SELECT * FROM events'+((' WHERE '+' AND '.join(where)) if where else '')+' ORDER BY timestamp DESC LIMIT 100',args))
+
 @app.post('/api/events')
 def ingest():
-    e,a=insert_event(request.json or {}); return jsonify({'event':e,'alerts':a}),201
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({'error': 'JSON object payload required'}), 400
+    e, a = insert_event(payload)
+    return jsonify({'event':e,'alerts':a}), 201
+
 @app.get('/api/incidents')
 def incidents(): return jsonify(rows('SELECT * FROM incidents ORDER BY updated_at DESC'))
+
 @app.post('/api/incidents')
 def create_incident():
-    p=request.json or {}; iid='INC-'+datetime.now().strftime('%Y')+'-'+uuid.uuid4().hex[:4].upper(); ts=now(); db=connect(); db.execute('INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(iid,p.get('title','Untitled incident'),p.get('severity','MEDIUM'),p.get('status','Open'),p.get('detection_source','Analyst created'),p.get('affected_host','Unknown'),p.get('source_ip','Unknown'),json.dumps([{'time':ts,'label':'Investigation opened'}]),p.get('evidence',''),p.get('notes',''),p.get('response_actions',''),p.get('resolution',''),ts,ts)); db.commit(); db.close(); return jsonify({'id':iid}),201
+    p = request.get_json(silent=True) or {}
+    iid='INC-'+datetime.now(timezone.utc).strftime('%Y')+'-'+uuid.uuid4().hex[:4].upper(); ts=now()
+    db=connect()
+    try:
+        db.execute('INSERT INTO incidents VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)',(iid,p.get('title','Untitled incident'),p.get('severity','MEDIUM'),p.get('status','Open'),p.get('detection_source','Analyst created'),p.get('affected_host','Unknown'),p.get('source_ip','Unknown'),json.dumps([{'time':ts,'label':'Investigation opened'}]),p.get('evidence',''),p.get('notes',''),p.get('response_actions',''),p.get('resolution',''),ts,ts))
+        db.commit()
+    finally:
+        db.close()
+    return jsonify({'id':iid}), 201
+
 @app.patch('/api/incidents/<iid>')
 def incident_update(iid):
-    p=request.json or {}; allowed={'status','notes','response_actions','resolution'}; sets=[]; args=[]
+    p = request.get_json(silent=True) or {}
+    allowed={'status','notes','response_actions','resolution'}; sets=[]; args=[]
     for k in allowed:
         if k in p: sets.append(k+'=?'); args.append(p[k])
-    if not sets:return jsonify({'error':'No changes'}),400
-    sets.append('updated_at=?');args += [now(),iid]; db=connect(); db.execute('UPDATE incidents SET '+','.join(sets)+' WHERE id=?',args); db.commit();db.close();return jsonify({'ok':True})
+    if not sets: return jsonify({'error':'No changes'}), 400
+    sets.append('updated_at=?'); args += [now(), iid]
+    db=connect()
+    try:
+        cur = db.execute('UPDATE incidents SET '+','.join(sets)+' WHERE id=?', args)
+        db.commit()
+        if cur.rowcount == 0:
+            return jsonify({'error': 'Incident not found'}), 404
+    finally:
+        db.close()
+    return jsonify({'ok':True})
 @app.get('/api/rules')
 def rules(): return jsonify(rows('SELECT * FROM rules ORDER BY severity DESC,name'))
 @app.get('/api/intel')
@@ -137,7 +230,7 @@ def intel():
 def mitre(): return jsonify(rows('SELECT technique_id,technique_name,COUNT(*) detection_count,GROUP_CONCAT(id) related_alerts FROM alerts GROUP BY technique_id,technique_name ORDER BY detection_count DESC'))
 @app.post('/api/simulate')
 def simulate():
-    kind=(request.json or {}).get('type','brute_force'); created=[]
+    kind=(request.get_json(silent=True) or {}).get('type','brute_force'); created=[]
     templates={'brute_force':{'source_ip':'203.0.113.44','username':'admin','hostname':'AUTH-01','event_type':'authentication','action':'failed','severity':'HIGH','message':'Failed login attempt'},'web_attack':{'source_ip':'185.220.101.4','hostname':'WEB-01','event_type':'web_request','action':'blocked','severity':'HIGH','message':'GET /search?q=1 UNION SELECT password FROM users'},'powershell':{'source_ip':'10.24.5.77','username':'a.chen','hostname':'ENG-LT-07','event_type':'process_execution','action':'started','severity':'HIGH','message':'powershell.exe -enc download cradle'}}
     for _ in range(6 if kind=='brute_force' else 1): created.append(insert_event(templates.get(kind,templates['brute_force']))[1])
     return jsonify({'generated':sum(map(len,created)),'message':'Safe synthetic telemetry generated; no external systems were contacted.'})
