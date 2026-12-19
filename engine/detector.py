@@ -69,13 +69,13 @@ class DetectionEngine:
         if fields and pattern:
             for fpath in fields:
                 value = self._get_field_value(event, fpath)
-                if value is not None and re.search(pattern, str(value), re.IGNORECASE):
+                if value is not None and self._safe_search(pattern, value):
                     return True
             return False
 
         if field and pattern:
             value = self._get_field_value(event, field)
-            if value is not None and re.search(pattern, str(value), re.IGNORECASE):
+            if value is not None and self._safe_search(pattern, value):
                 return True
             return False
 
@@ -93,15 +93,24 @@ class DetectionEngine:
                 return None
         return curr
 
+    @staticmethod
+    def _safe_search(pattern, value) -> bool:
+        try:
+            return bool(re.search(str(pattern), str(value), re.IGNORECASE))
+        except re.error:
+            return False
+
     def _is_false_positive(self, fps, event):
         if not fps:
             return False
         for fp in fps:
+            if not isinstance(fp, dict):
+                continue
             field = fp.get("field")
             pattern = fp.get("pattern")
             if not field or not pattern:
                 continue
             value = self._get_field_value(event, field)
-            if value is not None and re.search(pattern, str(value), re.IGNORECASE):
+            if value is not None and self._safe_search(pattern, value):
                 return True
         return False

@@ -110,7 +110,7 @@ class CorrelationEngine:
 
         group_val = self._extract_field(alert.get("event", {}), by_field)
         distinct_val = self._extract_field(alert.get("event", {}), distinct_field)
-        if not group_val or distinct_val is None:
+        if not group_val or distinct_val is None or str(distinct_val).strip() == "":
             return None
 
         key = f"{rule_id}|{group_val}"
