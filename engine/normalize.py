@@ -58,7 +58,11 @@ class EventNormalizer:
         }
 
     def _normalize_web(self, event):
-        status = int(event.get("status", 200) or 200)
+        raw_status = event.get("status", 200)
+        try:
+            status = int(raw_status) if raw_status not in (None, "", "-") else 200
+        except (TypeError, ValueError):
+            status = 200
         url = event.get("url", "/")
         method = event.get("method", "GET")
         user_agent = event.get("user_agent", "")
