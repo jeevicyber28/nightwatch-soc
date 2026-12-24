@@ -40,6 +40,10 @@ def sqlite_regexp(pattern: str, value) -> int:
         return 0
 
 
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def extract_mitre_from_tags(tags: list) -> tuple[str, str]:
     tactic = "Sigma Analytics"
     technique = "T1059"
@@ -125,16 +129,19 @@ def _sql_for_field_expr(raw_key: str, expected) -> tuple[str, list]:
 
     def single_clause(val) -> tuple[str, list]:
         s = str(val)
+        escaped = _escape_like(s)
         if "re" in modifiers:
             return f"COALESCE(CAST({sql_col} AS TEXT), '') REGEXP ?", [s]
         if "contains" in modifiers:
-            return f"LOWER(COALESCE(CAST({sql_col} AS TEXT), '')) LIKE LOWER(?)", [f"%{s}%"]
+            return f"LOWER(COALESCE(CAST({sql_col} AS TEXT), '')) LIKE LOWER(?) ESCAPE '\\'", [f"%{escaped}%"]
         if "startswith" in modifiers:
-            return f"LOWER(COALESCE(CAST({sql_col} AS TEXT), '')) LIKE LOWER(?)", [f"{s}%"]
+            return f"LOWER(COALESCE(CAST({sql_col} AS TEXT), '')) LIKE LOWER(?) ESCAPE '\\'", [f"{escaped}%"]
         if "endswith" in modifiers:
-            return f"LOWER(COALESCE(CAST({sql_col} AS TEXT), '')) LIKE LOWER(?)", [f"%{s}"]
+            return f"LOWER(COALESCE(CAST({sql_col} AS TEXT), '')) LIKE LOWER(?) ESCAPE '\\'", [f"%{escaped}"]
         if sql_col == "port":
-            return "port = ?", [int(val) if str(val).isdigit() else -1]
+            s_val = s.strip()
+            port_val = int(s_val) if s_val.isascii() and s_val.isdigit() else -1
+            return "port = ?", [port_val]
         return f"LOWER(COALESCE(CAST({sql_col} AS TEXT), '')) = LOWER(?)", [s]
 
     if isinstance(expected, list):

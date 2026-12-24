@@ -1,13 +1,18 @@
+from collections import deque
 import time
 
 
 class CorrelationEngine:
     """Stateful threshold + multi-stage kill-chain correlation engine."""
 
+    _MAX_STATE_KEYS = 256
+    _SEQUENCE_WINDOW = 300.0
+
     def __init__(self):
         self.threshold_state = {}
         self.distinct_state = {}
         self.recent_failures_by_ip = {}
+        self._seen_failure_ids = deque(maxlen=1024)
         self.alert_history = []
 
     def process(self, raw_alert):
@@ -27,6 +32,37 @@ class CorrelationEngine:
 
         return None
 
+    def _record_failure(self, src_ip, event_id=None, now=None):
+        if event_id is not None:
+            if event_id in self._seen_failure_ids:
+                return
+            self._seen_failure_ids.append(event_id)
+        ts = time.time() if now is None else now
+        hist = [t for t in self.recent_failures_by_ip.get(src_ip, []) if ts - t <= self._SEQUENCE_WINDOW]
+        hist.append(ts)
+        self.recent_failures_by_ip[src_ip] = hist
+        if len(self.recent_failures_by_ip) > self._MAX_STATE_KEYS:
+            stale = [
+                ip for ip, entries in self.recent_failures_by_ip.items()
+                if not entries or ts - entries[-1] > self._SEQUENCE_WINDOW
+            ]
+            for ip in stale:
+                self.recent_failures_by_ip.pop(ip, None)
+
+    def _prune_threshold_map(self, mapping, now, time_window):
+        if len(mapping) <= self._MAX_STATE_KEYS:
+            return
+        stale = []
+        for k, entries in mapping.items():
+            if not entries:
+                stale.append(k)
+                continue
+            last_ts = entries[-1][0] if isinstance(entries[-1], tuple) else entries[-1]
+            if now - last_ts > time_window:
+                stale.append(k)
+        for k in stale:
+            mapping.pop(k, None)
+
     def process_event_sequence(self, normalized_event):
         """Detect cross-event attack sequences such as Failed Logins -> Successful Login."""
         ev_type = normalized_event.get("event_type")
@@ -36,11 +72,9 @@ class CorrelationEngine:
             return None
 
         now = time.time()
-        window = 300.0
-        hist = [t for t in self.recent_failures_by_ip.get(src_ip, []) if now - t <= window]
+        hist = [t for t in self.recent_failures_by_ip.get(src_ip, []) if now - t <= self._SEQUENCE_WINDOW]
         if action in ("failed", "failure"):
-            hist.append(now)
-            self.recent_failures_by_ip[src_ip] = hist
+            self._record_failure(src_ip, event_id=normalized_event.get("event_id"), now=now)
             return None
 
         if action in ("success", "accepted") and len(hist) >= 3:
@@ -61,11 +95,8 @@ class CorrelationEngine:
         if ev.get("event_type") == "authentication":
             action = (ev.get("details") or {}).get("raw_action") or ev.get("action")
             src_ip = ev.get("src_ip") or ev.get("source_ip")
-            if src_ip and action in ("failed", "failure"):
-                now = time.time()
-                hist = [t for t in self.recent_failures_by_ip.get(src_ip, []) if now - t <= 300.0]
-                hist.append(now)
-                self.recent_failures_by_ip[src_ip] = hist
+            if src_ip and src_ip != "unknown" and action in ("failed", "failure"):
+                self._record_failure(src_ip, event_id=ev.get("event_id"))
 
     def _process_threshold(self, alert):
         rule_id = alert["rule_id"]
@@ -73,10 +104,15 @@ class CorrelationEngine:
         if not cfg and rule_id != "DET-AUTH-001":
             return None
 
-        threshold_count = int(cfg.get("count", 5))
-        time_window = float(cfg.get("time_window", 300))
-        by_field = cfg.get("by_field", "src_ip")
+        try:
+            threshold_count = int(cfg.get("count", 5))
+            time_window = float(cfg.get("time_window", 300))
+        except (TypeError, ValueError):
+            return None
+        if threshold_count <= 0 or time_window <= 0:
+            return None
 
+        by_field = cfg.get("by_field", "src_ip")
         group_val = self._extract_field(alert.get("event", {}), by_field)
         if not group_val:
             return None
@@ -98,13 +134,20 @@ class CorrelationEngine:
             return correlated
 
         self.threshold_state[key] = timestamps
+        self._prune_threshold_map(self.threshold_state, now, time_window)
         return None
 
     def _process_distinct_threshold(self, alert):
         rule_id = alert["rule_id"]
         cfg = alert.get("threshold_config") or {}
-        threshold_count = int(cfg.get("count", 8))
-        time_window = float(cfg.get("time_window", 120))
+        try:
+            threshold_count = int(cfg.get("count", 8))
+            time_window = float(cfg.get("time_window", 120))
+        except (TypeError, ValueError):
+            return None
+        if threshold_count <= 0 or time_window <= 0:
+            return None
+
         by_field = cfg.get("by_field", "src_ip")
         distinct_field = cfg.get("distinct_field", "port")
 
@@ -128,6 +171,7 @@ class CorrelationEngine:
             return correlated
 
         self.distinct_state[key] = records
+        self._prune_threshold_map(self.distinct_state, now, time_window)
         return None
 
     @staticmethod

@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import hashlib
+import ipaddress
 import json
 import re
 import uuid
@@ -41,7 +42,7 @@ PLAYBOOKS = {
 def execute_soar_playbook(playbook_id: str, target: str, db, rows_fn, alert_id: str = "", actor: str = "SOC-Analyst") -> dict:
     """
     Execute an audited SOAR playbook action in Nightwatch SOC:
-      - Safely sanitizes target identifier
+      - Safely sanitizes and validates target identifier (strict IP check for perimeter blocks)
       - Updates SQLite state (intel blocklist, alert triage state, or quarantine incident)
       - Appends an immutable SHA-256 hash-chained record to `soar_audit`
     """
@@ -49,7 +50,15 @@ def execute_soar_playbook(playbook_id: str, target: str, db, rows_fn, alert_id: 
         raise ValueError(f"Unsupported SOAR playbook: {playbook_id}")
 
     pb = PLAYBOOKS[playbook_id]
-    safe_target = re.sub(r"[^A-Za-z0-9_.:-]", "", str(target or "").strip()) or "unknown"
+    raw_target = str(target or "").strip()
+    if playbook_id == "block_ip_perimeter":
+        try:
+            safe_target = str(ipaddress.ip_address(raw_target))
+        except ValueError as exc:
+            raise ValueError(f"Invalid IP address target for block_ip_perimeter: {raw_target!r}") from exc
+    else:
+        safe_target = re.sub(r"[^A-Za-z0-9_.:-]", "", raw_target).lstrip("-") or "unknown"
+
     ts = datetime.now(timezone.utc).isoformat()
     today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     action_id = "SOAR-" + uuid.uuid4().hex[:8].upper()
@@ -116,8 +125,8 @@ def execute_soar_playbook(playbook_id: str, target: str, db, rows_fn, alert_id: 
     if alert_id and playbook_id != "mark_false_positive":
         db.execute("UPDATE alerts SET status='Investigating' WHERE id=? AND status='New'", (alert_id,))
 
-    # Build SHA-256 tamper-evident hash chain entry
-    prev_rows = rows_fn("SELECT entry_hash FROM soar_audit ORDER BY timestamp DESC LIMIT 1")
+    # Build SHA-256 tamper-evident hash chain entry ordered deterministically by rowid
+    prev_rows = rows_fn("SELECT entry_hash FROM soar_audit ORDER BY rowid DESC LIMIT 1")
     prev_hash = prev_rows[0]["entry_hash"] if prev_rows else "GENESIS_0000000000000000"
     rendered_cmds = [cmd.format(target=safe_target) for cmd in pb["commands"]]
     payload_str = json.dumps(
